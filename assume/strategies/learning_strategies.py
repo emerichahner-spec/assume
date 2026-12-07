@@ -261,6 +261,7 @@ class TorchLearningStrategy(LearningStrategy):
         In learning mode, actions incorporate noise for exploration. Initial exploration relies
         solely on noise to cover the action space broadly.
         """
+        self.last_clean_action = None
 
         # distinction whether we are in learning mode or not to handle exploration realised with noise
         if self.learning_mode and not self.evaluation_mode:
@@ -286,6 +287,7 @@ class TorchLearningStrategy(LearningStrategy):
                 # if we are not in the initial exploration phase we chose the action with the actor neural net
                 # and add noise to the action
                 curr_action = self.actor(next_observation).detach()
+                self.last_clean_action = curr_action.clone()
                 noise = self.action_noise.noise(
                     device=self.device, dtype=self.float_type
                 )
@@ -487,7 +489,17 @@ class EnergyLearningStrategy(TorchLearningStrategy, MinMaxStrategy):
         ]
 
         if self.learning_mode:
-            self.learning_role.add_actions_to_cache(self.unit_id, start, actions, noise)
+            self.learning_role.add_actions_to_cache(
+                self.unit_id,
+                start,
+                actions,
+                noise,
+                clean_action=self.last_clean_action,
+                marginal_cost=float(
+                    next_observation[-1].item()
+                    * self.max_bid_price
+                ),
+            )
 
         return bids
 

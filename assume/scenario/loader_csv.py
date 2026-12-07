@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: ASSUME Developers
 #
 # SPDX-License-Identifier: MIT
-
+from time import perf_counter
+import json
 import copy
 import logging
 import shutil
@@ -1351,6 +1352,8 @@ def run_learning(
     """
     from assume.reinforcement_learning.buffer import ReplayBuffer
 
+    training_start = perf_counter()
+
     if not verbose:
         logger.setLevel(logging.WARNING)
 
@@ -1481,7 +1484,29 @@ def run_learning(
             world.learning_role.rl_algorithm.save_params(
                 directory=f"{world.learning_role.learning_config.trained_policies_save_path}/last_policies"
             )
+    training_duration = perf_counter() - training_start
 
+    simulation_id = world.scenario_data["simulation_id"]
+
+    results_path = Path("thesis/results") / simulation_id
+    results_path.mkdir(parents=True, exist_ok=True)
+
+    timing_data = {
+        "simulation": simulation_id,
+        "training_duration_seconds": training_duration,
+        "training_episodes_completed": episode,
+    }
+
+    with open(
+        results_path / "timing.json",
+        "w",
+        encoding="utf-8"
+    ) as file:
+        json.dump(timing_data, file, indent=4)
+
+    logger.info(
+        f"Training duration: {training_duration:.2f} seconds"
+    )
     # container shutdown implicitly with new initialisation
     logger.info("################")
     logger.info("Training finished, Start evaluation run")
