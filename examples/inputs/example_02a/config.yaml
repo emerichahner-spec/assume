@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: MIT
 
 base:
+  simulation_id: example_02a_logging_test
   start_date: 2019-03-01 00:00
-  end_date: 2019-03-31 00:00
+  end_date: 2019-03-03 00:00
   time_step: 1h
   save_frequency_hours: null
   seed: null
@@ -17,13 +18,12 @@ base:
     max_bid_price: 100
     algorithm: matd3
     learning_rate: 0.001
-    training_episodes: 100
-    episodes_collecting_initial_experience: 5
-    train_freq: 100h
-    gradient_steps: 10
-    batch_size: 128
-    gamma: 0.99
-    device: cpu
+    training_episodes: 10
+    episodes_collecting_initial_experience: 2
+    train_freq: 24h
+    device: cuda
+    validation_episodes_interval: 5
+    actor_architecture: mlp
     action_noise_schedule: linear
     noise_sigma: 0.1
     noise_scale: 1

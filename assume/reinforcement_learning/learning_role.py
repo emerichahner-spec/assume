@@ -112,6 +112,8 @@ class Learning(Role):
             self.all_obs = defaultdict(lambda: defaultdict(list))
             self.all_actions = defaultdict(lambda: defaultdict(list))
             self.all_noises = defaultdict(lambda: defaultdict(list))
+            # Additional diagnostic data for thesis
+            self.action_diagnostics = {}
             self.all_rewards = defaultdict(lambda: defaultdict(list))
             self.all_regrets = defaultdict(lambda: defaultdict(list))
             self.all_profits = defaultdict(lambda: defaultdict(list))
@@ -324,7 +326,15 @@ class Learning(Role):
         """
         self.all_obs[start][unit_id].append(observation)
 
-    def add_actions_to_cache(self, unit_id, start, action, noise) -> None:
+    def add_actions_to_cache(
+            self,
+            unit_id,
+            start,
+            action,
+            noise,
+            clean_action=None,
+            marginal_cost=None,
+        ) -> None:
         """
         Add the action and noise to the cache dict, per unit_id.
 
@@ -344,6 +354,20 @@ class Learning(Role):
 
         self.all_actions[start][unit_id].append(action)
         self.all_noises[start][unit_id].append(noise)
+        # Store additional diagnostic data
+        if clean_action is not None:
+            clean_values = clean_action.detach().cpu().tolist()
+        else:
+            clean_values = [float("nan")] * len(action)
+
+        self.action_diagnostics[(start, unit_id)] = {
+            "clean_action": clean_values,
+            "marginal_cost": (
+                float(marginal_cost)
+                if marginal_cost is not None
+                else float("nan")
+            ),
+        }
 
     def add_reward_to_cache(self, unit_id, start, reward, regret, profit) -> None:
         """
@@ -689,6 +713,20 @@ class Learning(Role):
                     for i in range(len(noise_tuple)):
                         output_dict[f"exploration_noise_{i}"] = noise_tuple[i]
 
+                # Retrieve additional diagnostic data
+                diagnostics = self.action_diagnostics.pop(
+                    (start, unit_id), None
+                )
+
+                if diagnostics is not None:
+                    for i, value in enumerate(
+                        diagnostics["clean_action"]
+                    ):
+                        output_dict[f"actions_clean_{i}"] = value
+
+                    output_dict["marginal_cost"] = (
+                        diagnostics["marginal_cost"]
+                    )
                 output_agent_list.append(output_dict)
 
         if self.db_addr and output_agent_list:
