@@ -300,6 +300,7 @@ class TorchLearningStrategy(LearningStrategy):
         else:
             # if we are not in learning mode we just use the actor neural net to get the action without adding noise
             curr_action = self.actor(next_observation).detach()
+            self.last_clean_action = curr_action.clone()
             # noise is an tensor with zeros, because we are not in learning mode
             noise = th.zeros_like(curr_action, dtype=self.float_type)
 

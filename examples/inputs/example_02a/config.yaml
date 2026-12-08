@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: MIT
 
 base:
-  simulation_id: example_02a_c1_seed_01
+  simulation_id: example_02a_c1_seed_02
   start_date: 2019-03-01 00:00
   end_date: 2019-03-31 00:00
   time_step: 1h
   save_frequency_hours: null
-  seed: 1
+  seed: 2
 
   learning_config:
     actor_architecture: mlp
@@ -31,7 +31,7 @@ base:
     noise_scale: 1
     noise_dt: 1
     validation_episodes_interval: 5
-    
+
   markets_config:
     EOM:
       operator: EOM_operator

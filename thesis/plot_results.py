@@ -9,8 +9,8 @@ import matplotlib.pyplot as plt
 from sqlalchemy import create_engine, text
 
 # Change these for each run. Keep bin count and lag range fixed in comparisons.
-simulation = "example_02a_logging_test"
-initial_episodes = 2
+simulation = "example_02a_c1_seed_02"
+initial_episodes = 5
 bins = 20
 max_lag = 24
 clipping_threshold = None  # Set only after verifying pre-clipping norms locally.
@@ -220,6 +220,10 @@ def analyze(rl, grad, meta, orders, market, output, timing=None):
                 delta=(ev[f"actions_{d}"]-ev[f"actions_clean_{d}"]).abs()
                 summary[f"eval_noise_max_abs_{d}"]=float(delta.max()) if delta.notna().any() else None
                 summary[f"eval_clean_missing_fraction_{d}"]=float(delta.isna().mean())
+                noise = ev[f"exploration_noise_{d}"]
+
+                summary[f"eval_logged_noise_max_abs_{d}"] = float(noise.abs().max())
+                summary[f"eval_logged_noise_missing_fraction_{d}"] = float(noise.isna().mean())
     else: note("Clean action columns or post-initial exploration data missing.")
 
     # 5. Economics: keep the periodic evaluation separate from the market-only run.
