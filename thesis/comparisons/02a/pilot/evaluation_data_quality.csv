@@ -1,0 +1,11 @@
+configuration,seed,simulation,eval_noise_logging_verified_zero,final_evaluation_reward,final_profit_eur,training_duration_seconds,pilot_bid_cost_match_fraction
+C1,1,example_02a_c1_seed_01,False,,,,1.0
+C1,2,example_02a_c1_seed_02,False,,,,1.0
+C1,3,example_02a_c1_seed_03,True,,,,1.0
+C1,4,example_02a_c1_seed_04,True,,,,1.0
+C1,5,example_02a_c1_seed_05,True,,,,1.0
+C2,1,example_02a_c2_seed_01,True,,,1068.7936904000817,1.0
+C2,2,example_02a_c2_seed_02,True,,,1009.6999325000216,1.0
+C2,3,example_02a_c2_seed_03,True,,,941.3217052000108,1.0
+C2,4,example_02a_c2_seed_04,True,,,944.6627810000208,1.0
+C2,5,example_02a_c2_seed_05,True,,,993.0519714000402,1.0

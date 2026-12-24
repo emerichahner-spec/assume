@@ -160,10 +160,6 @@ class MLPActor(Actor):
         self.FC2 = nn.Linear(256, 128, dtype=float_type)
         self.FC3 = nn.Linear(128, act_dim, dtype=float_type)
 
-        # Normalize the outputs of the hidden layers before activation
-        self.LN1 = nn.LayerNorm(256, dtype=float_type)
-        self.LN2 = nn.LayerNorm(128, dtype=float_type)
-
         # Initialize weights
         self._init_weights()
 
@@ -180,8 +176,8 @@ class MLPActor(Actor):
     def forward(self, obs):
         """Forward pass for action prediction."""
         # Apply layer normalization before each hidden layer activation
-        x = F.relu(self.LN1(self.FC1(obs)))
-        x = F.relu(self.LN2(self.FC2(x)))
+        x = F.relu(self.FC1(obs))
+        x = F.relu(self.FC2(x))
         x = self.activation_function(self.FC3(x))
 
         return x

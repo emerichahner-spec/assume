@@ -1,0 +1,50 @@
+PILOT ONLY: missing runs and unequal budgets may affect comparisons.
+example_02a_c1_seed_01: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c1_seed_02: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c1_seed_03: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c1_seed_04: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c1_seed_05: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c1_seed_06: missing run summary.
+example_02a_c1_seed_07: missing run summary.
+example_02a_c1_seed_08: missing run summary.
+example_02a_c1_seed_09: missing run summary.
+example_02a_c1_seed_10: missing run summary.
+example_02a_c2_seed_01: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_seed_02: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_seed_03: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_seed_04: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_seed_05: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_seed_06: missing run summary.
+example_02a_c2_seed_07: missing run summary.
+example_02a_c2_seed_08: missing run summary.
+example_02a_c2_seed_09: missing run summary.
+example_02a_c2_seed_10: missing run summary.
+example_02a_c3_seed_01: missing run summary.
+example_02a_c3_seed_02: missing run summary.
+example_02a_c3_seed_03: missing run summary.
+example_02a_c3_seed_04: missing run summary.
+example_02a_c3_seed_05: missing run summary.
+example_02a_c3_seed_06: missing run summary.
+example_02a_c3_seed_07: missing run summary.
+example_02a_c3_seed_08: missing run summary.
+example_02a_c3_seed_09: missing run summary.
+example_02a_c3_seed_10: missing run summary.
+example_02a_c4_seed_01: missing run summary.
+example_02a_c4_seed_02: missing run summary.
+example_02a_c4_seed_03: missing run summary.
+example_02a_c4_seed_04: missing run summary.
+example_02a_c4_seed_05: missing run summary.
+example_02a_c4_seed_06: missing run summary.
+example_02a_c4_seed_07: missing run summary.
+example_02a_c4_seed_08: missing run summary.
+example_02a_c4_seed_09: missing run summary.
+example_02a_c4_seed_10: missing run summary.
+clearing: no data.
+mean_clearing_price_eur_mwh: not available.
+bids: no verified complete exports.
+markup: no verified complete exports.
+Raw diagnostics aggregate updates within each learning agent, then agents within each seed, then seeds within each case. The similar-loss graph averages agent medians within each seed, then across seeds.
+Pilot market diagnostics are not verified final-policy results. Timestamp matching alone does not verify policy identity or cost definition.
+Logged environment steps may be reconstructed from exports; AUC uses only the common recorded evaluation interval.
+SD bands describe variability between runs, not confidence intervals. Gradient summary averages agent-level statistics; not independent agent replicates.
+Manifest seeds and policy verification are user declarations, not proof of actual RNG state or checkpoint identity. Check run metadata independently.

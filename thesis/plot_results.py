@@ -9,13 +9,13 @@ import matplotlib.pyplot as plt
 from sqlalchemy import create_engine, text
 
 # Change these for each run. Keep bin count and lag range fixed in comparisons.
-simulation = "example_02a_ln_logging_test"
-initial_episodes = 2
+simulation = "example_02a_c2_seed_01"
+initial_episodes = 5
 bins = 20
 max_lag = 24
-clipping_threshold = None  # Set only after verifying pre-clipping norms locally.
+clipping_threshold = 1.0  # Set only after verifying pre-clipping norms locally.
 final_policy_verified = False  # True only after verifying market run uses same final policy as last evaluation.
-show_figures = True
+show_figures = False
 save_figures = True  # Batch collection can disable single-run figure files.
 
 plt.rcParams.update({"figure.dpi": 150, "savefig.dpi": 600,

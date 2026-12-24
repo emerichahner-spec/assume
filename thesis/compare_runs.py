@@ -1,13 +1,20 @@
 """Compare ASSUME thesis runs from thesis/figures/<simulation>/ CSV exports.
 Run from the repository root. See --help. No simulation is launched.
+Plots are saved as PNG/SVG and opened in a navigable gallery by default.
+Examples:
+    python compare_runs.py --scenario 02a --allow-partial
+    python compare_runs.py --scenario 02b --diagnostics --no-show
 """
 from pathlib import Path
 import argparse
 import csv
+import os
+import sys
 import numpy as np
 import pandas as pd
 import matplotlib
-matplotlib.use('Agg')
+if '--no-show' in sys.argv or (sys.platform.startswith('linux') and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))):
+    matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 CASES = ['C1', 'C2', 'C3', 'C4']
@@ -15,6 +22,332 @@ LABELS = {'C1':'Baseline', 'C2':'LN', 'C3':'LN + Pink', 'C4':'LN + Parameter'}
 COLORS = dict(zip(CASES, ['#555555','#0072B2','#D55E00','#009E73']))
 plt.rcParams.update({'figure.dpi':150,'savefig.dpi':600,'font.size':11,
                      'axes.grid':True,'grid.alpha':.2,'svg.fonttype':'path'})
+
+
+
+# Additional analyses: raw update data, equal agent and seed weights.
+RAW_METRICS = {
+    'actor_total_grad_norm': 'Actor gradient L2 norm',
+    'critic_total_grad_norm': 'Critic gradient L2 norm',
+    'critic_loss': 'Critic loss',
+}
+PHASES = [(6,10), (11,30), (31,70), (71,100)]
+LOSS_EDGES = [0.010,0.015,0.020,0.025,0.030,0.040,0.050]
+
+
+def show_gallery(paths, note):
+    """Show every newly saved plot in one navigable Matplotlib GUI window."""
+    if not paths:
+        note('No plots to display.')
+        return
+    backend = str(matplotlib.get_backend()).lower()
+    if backend in {'agg','pdf','svg','ps','cairo','template'} or 'inline' in backend:
+        # --collect can import a script that forces Agg. Recover a desktop GUI
+        # where available; do not try to open a display in CI/headless Linux.
+        desktop = not sys.platform.startswith('linux') or bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
+        if desktop:
+            for candidate in ('TkAgg','QtAgg','MacOSX'):
+                try:
+                    plt.switch_backend(candidate)
+                    backend=str(matplotlib.get_backend()).lower()
+                    break
+                except (ImportError,RuntimeError,ValueError):
+                    continue
+        if backend in {'agg','pdf','svg','ps','cairo','template'} or 'inline' in backend:
+            note('No interactive Matplotlib backend available. Open the saved PNG/SVG plots instead.')
+            return
+    from matplotlib.widgets import Button
+    from PIL import Image
+    fig,ax=plt.subplots(figsize=(12,8))
+    fig.canvas.manager.set_window_title('ASSUME – aggregated results')
+    fig.subplots_adjust(left=.01,right=.99,top=.92,bottom=.10)
+    ax.axis('off')
+    state={'index':0}
+    def draw():
+        p=paths[state['index']]
+        with Image.open(p) as im:
+            im.thumbnail((1800,1200))
+            preview=np.asarray(im.convert('RGB'))
+        ax.clear();ax.axis('off');ax.imshow(preview)
+        ax.set_title(f"{state['index']+1}/{len(paths)}  |  {p.stem}",fontsize=12)
+        fig.canvas.draw_idle()
+    def move(n):
+        state['index']=(state['index']+n)%len(paths);draw()
+    prev=Button(fig.add_axes([.32,.025,.14,.05]),'Previous')
+    nxt=Button(fig.add_axes([.54,.025,.14,.05]),'Next')
+    prev.on_clicked(lambda event:move(-1));nxt.on_clicked(lambda event:move(1))
+    fig.canvas.mpl_connect('key_press_event',lambda e:move(1) if e.key=='right' else move(-1) if e.key=='left' else None)
+    draw()
+    plt.show()
+
+
+def raw_run_metrics(raw, expected_agents, clip_threshold):
+    """Per-run diagnostics; a seed is the independent replication."""
+    metrics={}
+    if raw.empty or 'unit' not in raw or raw.unit.nunique()!=expected_agents:
+        return metrics
+    for col,name in RAW_METRICS.items():
+        if col not in raw: continue
+        grouped=raw.groupby('unit')[col]
+        n=grouped.count()
+        if len(n)!=expected_agents or (n==0).any(): continue
+        stem=col.replace('_total_grad_norm','_gradient')
+        for stat in ['mean','std','median','max']:
+            metrics[f'{stem}_raw_{stat}']=grouped.agg(stat).mean()
+        if 'grad_norm' in col:
+            vals=raw.dropna(subset=[col]).copy()
+            vals['_above']=(vals[col]>clip_threshold).astype(float)*100
+            metrics[f'{stem}_above_threshold_percent']=vals.groupby('unit')._above.mean().mean()
+    return metrics
+
+
+def seed_aggregate(data, x, value):
+    """Input must contain at most one observation per run and x."""
+    if data.empty:
+        return pd.DataFrame(columns=['configuration',x,'mean','sd','n'])
+    if data.duplicated(['configuration','seed',x]).any():
+        raise ValueError(f'Duplicate seed-level points for {value} at {x}')
+    return data.groupby(['configuration',x],observed=True)[value].agg(
+        mean='mean',sd='std',n='count').reset_index()
+
+
+def complete_points(stats, x, counts, partial):
+    """Official comparisons use shared points with all ten seeds.
+    In pilot mode the n column/legend discloses any available-data subset."""
+    if stats.empty or partial: return stats
+    full=stats[stats.n==10]
+    shared=set.intersection(*(set(full.loc[full.configuration==c,x]) for c in CASES))
+    return full[full[x].isin(shared)]
+
+
+def plot_seed_curve(ax,stats,x,ylabel,xlabel,*,zero=False):
+    for case in CASES:
+        g=stats[stats.configuration.eq(case)].sort_values(x)
+        if g.empty: continue
+        xx=g[x].to_numpy(); yy=g['mean'].to_numpy(float); sd=g.sd.to_numpy(float)
+        label=f'{LABELS[case]} (n={g.n.min()})' if g.n.min()==g.n.max() else f'{LABELS[case]} (n={g.n.min()}–{g.n.max()})'
+        ax.plot(xx,yy,color=COLORS[case],lw=1.8,label=label)
+        if np.isfinite(sd).any():
+            lo=yy-sd
+            if zero: lo=np.maximum(lo,0)
+            ax.fill_between(xx,lo,yy+sd,color=COLORS[case],alpha=.14)
+    ax.set(xlabel=xlabel,ylabel=ylabel)
+    if zero: ax.set_ylim(bottom=0)
+    if ax.get_legend_handles_labels()[0]: ax.legend(fontsize=8)
+    else: ax.text(.5,.5,'No complete data',transform=ax.transAxes,ha='center',color='gray')
+
+
+def grouped_seed_bars(ax,stats,key,labels,ylabel):
+    """One bar per available configuration and group; no individual-seed plots."""
+    active=[c for c in CASES if c in set(stats.configuration)]
+    if not active:
+        ax.text(.5,.5,'No complete data',transform=ax.transAxes,ha='center',color='gray');return
+    x=np.arange(len(labels));width=.78/len(active)
+    for i,c in enumerate(active):
+        q=stats[stats.configuration.eq(c)].set_index(key).reindex(labels)
+        v=q['mean'].to_numpy(float);sd=q.sd.to_numpy(float)
+        mask=np.isfinite(v)
+        xx=x+(i-(len(active)-1)/2)*width
+        ax.bar(xx[mask],v[mask],width,yerr=np.nan_to_num(sd[mask]),capsize=3,
+               color=COLORS[c],label=f'{LABELS[c]} (n={int(q.n.min())}–{int(q.n.max())})')
+    ax.set_xticks(x,labels);ax.set_ylabel(ylabel);ax.legend(fontsize=8)
+    ax.axhline(0,color='#94a3b8',lw=.6)
+
+
+def additional_plots(raw_frames, rewards, market_frames, runs, counts, expected_agents,
+                     partial, threshold, early_updates, output, save, note):
+    """Additional diagnostics from existing exports. Never starts simulations."""
+    rows=[];phase=[];early=[];bins=[];distribution=[]
+    if raw_frames:
+        # First aggregate within each learning agent; then within run; then over seeds.
+        for raw in raw_frames:
+            c,seed=raw.configuration.iloc[0],raw.seed.iloc[0]
+            tag={'configuration':c,'seed':seed}
+            if 'unit' not in raw or raw.unit.nunique()!=expected_agents:
+                note(f'{c}/{seed}: raw gradient exports missing agents; skipped.');continue
+            if not {'episode','logged_update','critic_loss','critic_total_grad_norm'}<=set(raw):
+                note(f'{c}/{seed}: incomplete raw gradient columns; skipped.');continue
+            if raw.duplicated(['unit','logged_update']).any():
+                note(f'{c}/{seed}: duplicate per-agent updates; raw diagnostics skipped.');continue
+            raw=raw.sort_values(['unit','logged_update']).copy()
+            raw['_agent_update']=raw.groupby('unit').cumcount()+1
+            raw['_above']=(raw.critic_total_grad_norm>threshold).where(raw.critic_total_grad_norm.notna()).astype(float)*100
+            mets={**RAW_METRICS,'_above':f'Critic norm > {threshold:g} (%)'}
+            for metric,label in mets.items():
+                if metric not in raw: continue
+                q=raw.dropna(subset=[metric])
+                # Episode means within each agent and then equal agent mean.
+                v=q.groupby(['episode','unit'])[metric].mean().groupby('episode').agg(['mean','count'])
+                for ep,r in v[v['count']==expected_agents].iterrows():
+                    rows.append({**tag,'episode':ep,'metric':metric,'value':r['mean']})
+                if metric in ['critic_loss','critic_total_grad_norm']:
+                    e=q[q._agent_update<=early_updates].groupby(['_agent_update','unit'])[metric].mean().groupby('_agent_update').agg(['mean','count'])
+                    for up,r in e[e['count']==expected_agents].iterrows():
+                        early.append({**tag,'update':up,'metric':metric,'value':r['mean']})
+                for lo,hi in PHASES:
+                    p=q[q.episode.between(lo,hi)]
+                    if p.empty: continue
+                    # Omit truncated phases rather than averaging unequal budgets.
+                    complete=p.groupby('unit').episode.nunique()
+                    if len(complete)!=expected_agents or not (complete==hi-lo+1).all(): continue
+                    phase.append({**tag,'phase':f'{lo}–{hi}','metric':metric,'value':p.groupby('unit')[metric].mean().mean()})
+                if metric in ['critic_loss','critic_total_grad_norm']:
+                    for u,agent in q.groupby('unit'):
+                        distribution.append({**tag,'metric':metric,'unit':u,'values':agent[metric].to_numpy(float)})
+            # Compare at comparable observed loss, not as a causal intervention.
+            # Require all agents and at least 20 matching updates per agent.
+            q=raw[raw.episode.between(31,100)&raw.critic_loss.notna()&raw.critic_total_grad_norm.notna()].copy()
+            q['loss_bin']=pd.cut(q.critic_loss,LOSS_EDGES)
+            for interval,p in q.groupby('loss_bin',observed=True):
+                v=p.groupby('unit').critic_total_grad_norm.agg(['median','count'])
+                if len(v)==expected_agents and v['count'].min()>=20:
+                    bins.append({**tag,'loss_bin':f'{interval.left:.3f}–{interval.right:.3f}',
+                                 'value':v['median'].mean(),'n_updates':int(v['count'].sum())})
+
+    def stats_for(items,key,file):
+        if not items:return pd.DataFrame()
+        d=pd.DataFrame(items);parts=[]
+        for metric,g in d.groupby('metric'):
+            s=seed_aggregate(g,key,'value').assign(metric=metric)
+            parts.append(s)
+        t=pd.concat(parts,ignore_index=True);t.to_csv(output/file,index=False)
+        return t
+
+    if rows:
+        t=stats_for(rows,'episode','raw_gradient_loss_episode_statistics.csv')
+        fig,axes=plt.subplots(2,2,figsize=(11,8))
+        for i,metric in enumerate(['critic_total_grad_norm','critic_loss']):
+            d=complete_points(t[t.metric.eq(metric)],'episode',counts,partial)
+            plot_seed_curve(axes[i,0],d,'episode',RAW_METRICS[metric],'Training episode',zero=True)
+            plot_seed_curve(axes[i,1],d[d.episode>10],'episode',RAW_METRICS[metric],'Training episode',zero=True)
+            axes[i,0].set_title('All observed episodes');axes[i,1].set_title('After episode 10 (zoom)')
+        save('diagnostic_critic_loss_gradient_curves')
+        d=complete_points(t[t.metric.eq('_above')],'episode',counts,partial)
+        if not d.empty:
+            fig,ax=plt.subplots(figsize=(9,5))
+            plot_seed_curve(ax,d,'episode',f'Logged critic norm > {threshold:g} (%)','Training episode',zero=True)
+            ax.set_ylim(0,100);ax.set_title('Norm threshold exceedance (not verified clipping)')
+            save('diagnostic_critic_gradient_threshold')
+        d=complete_points(t[t.metric.eq('actor_total_grad_norm')],'episode',counts,partial)
+        if not d.empty:
+            fig,ax=plt.subplots(figsize=(9,5));plot_seed_curve(ax,d,'episode','Actor gradient L2 norm','Training episode',zero=True)
+            ax.set_title('Actor gradient: episode mean across runs');save('diagnostic_actor_gradient_mean')
+
+    if early:
+        t=stats_for(early,'update','early_update_statistics.csv')
+        fig,axes=plt.subplots(1,2,figsize=(11,4.7))
+        for ax,metric in zip(axes,['critic_total_grad_norm','critic_loss']):
+            d=complete_points(t[t.metric.eq(metric)],'update',counts,partial)
+            plot_seed_curve(ax,d,'update',RAW_METRICS[metric],'Per-agent logged update',zero=True)
+            ax.set_title(f'First {early_updates} updates')
+        save('diagnostic_first_critic_updates')
+
+    if phase:
+        t=stats_for(phase,'phase','training_phase_statistics.csv')
+        fig,axes=plt.subplots(1,3,figsize=(14,4.7))
+        for ax,metric in zip(axes,['critic_total_grad_norm','critic_loss','_above']):
+            d=complete_points(t[t.metric.eq(metric)],'phase',counts,partial)
+            labels=[f'{l}–{h}' for l,h in PHASES if f'{l}–{h}' in set(d.phase)]
+            grouped_seed_bars(ax,d,'phase',labels,RAW_METRICS.get(metric,f'Norm > {threshold:g} (%)'))
+            ax.set_xlabel('Training episode range')
+        save('diagnostic_critic_training_phases')
+
+    if bins:
+        d=pd.DataFrame(bins)
+        t=seed_aggregate(d,'loss_bin','value')
+        t.to_csv(output/'similar_loss_statistics.csv',index=False)
+        # Compare only intervals in which EVERY available run contributed;
+        # official mode furthermore requires all ten runs in all cases.
+        expected=counts if partial else pd.Series(10,index=CASES)
+        active=[c for c in CASES if expected[c]>0]
+        shared=[b for b in sorted(t.loss_bin.unique()) if all(
+            len(t[(t.configuration==c)&(t.loss_bin==b)&(t.n==expected[c])])==1 for c in active)]
+        if shared:
+            t=t[t.loss_bin.isin(shared)]
+            fig,ax=plt.subplots(figsize=(10,5))
+            grouped_seed_bars(ax,t,'loss_bin',shared,'Mean of run median critic gradient norms')
+            ax.set_xlabel('Critic loss interval (episodes 31–100)')
+            ax.set_title('Critic gradients at comparable loss; all available seeds')
+            save('diagnostic_gradients_at_similar_loss')
+        else: note('No shared loss interval contains sufficient updates in every run.')
+
+    if distribution:
+        fig,axes=plt.subplots(1,2,figsize=(11,4.7));export=[]
+        for ax,metric in zip(axes,['critic_total_grad_norm','critic_loss']):
+            ds=[r for r in distribution if r['metric']==metric]
+            if not ds:continue
+            all_values=np.concatenate([r['values'] for r in ds])
+            pos=all_values[all_values>0]
+            if len(pos)==0:continue
+            grid=np.geomspace(pos.min()*.9,pos.max()*1.1,350)
+            for c in CASES:
+                seed_cdfs=[]
+                for s in sorted({r['seed'] for r in ds if r['configuration']==c}):
+                    agents=[r['values'] for r in ds if r['configuration']==c and r['seed']==s]
+                    if len(agents)!=expected_agents:continue
+                    seed_cdfs.append(np.mean([np.searchsorted(np.sort(v),grid,side='right')/len(v)*100 for v in agents],axis=0))
+                n=len(seed_cdfs)
+                if n==0 or (not partial and n!=10):continue
+                a=np.array(seed_cdfs);m=a.mean(axis=0);sd=a.std(axis=0,ddof=1) if n>1 else np.zeros(len(grid))
+                ax.plot(grid,m,color=COLORS[c],label=f'{LABELS[c]} (n={n})')
+                ax.fill_between(grid,np.maximum(m-sd,0),np.minimum(m+sd,100),color=COLORS[c],alpha=.14)
+                export.extend({'metric':metric,'configuration':c,'threshold':x,'mean':y,'sd':z,'n':n}
+                              for x,y,z in zip(grid,m,sd))
+            ax.set(xscale='log',xlabel=RAW_METRICS[metric],ylabel='Cumulative share of updates (%)',ylim=(0,100))
+            if ax.get_legend_handles_labels()[0]:ax.legend(fontsize=8)
+        pd.DataFrame(export).to_csv(output/'critic_distribution_statistics.csv',index=False)
+        save('diagnostic_critic_loss_gradient_distributions')
+
+    # Reward variability between seeds vs consecutive validation errors within seed.
+    if not rewards.empty:
+        x='logged_environment_steps'
+        s=seed_aggregate(rewards,x,'reward')
+        full=complete_points(s,x,counts,partial)
+        if not partial:
+            rewards=rewards[rewards[x].isin(set(full[x]))]
+        rewards=rewards.sort_values(['configuration','seed',x]).copy()
+        rewards['absolute_change']=rewards.groupby(['configuration','seed']).reward.diff().abs()
+        b=seed_aggregate(rewards.dropna(subset=['absolute_change']),x,'absolute_change')
+        b=complete_points(b,x,counts,partial)
+        s.to_csv(output/'between_seed_reward_variability.csv',index=False)
+        b.to_csv(output/'successive_reward_change_statistics.csv',index=False)
+        fig,axes=plt.subplots(1,2,figsize=(11,4.7))
+        for c in CASES:
+            g=full[full.configuration.eq(c)].sort_values(x)
+            if not g.empty:axes[0].plot(g[x],g.sd,color=COLORS[c],label=f'{LABELS[c]} (n={g.n.min()}–{g.n.max()})')
+        axes[0].set(xlabel='Logged environment steps',ylabel='Reward SD across seeds',title='Between-run variability')
+        if axes[0].get_legend_handles_labels()[0]:axes[0].legend(fontsize=8)
+        plot_seed_curve(axes[1],b,x,'Absolute consecutive reward change','Logged environment steps',zero=True)
+        axes[1].set_title('Within-run variability')
+        save('diagnostic_reward_variability')
+
+    # Market diagnostics only in pilot mode when final-policy identity is
+    # unverified. Keep these completely separate from verified final exports.
+    if partial:
+        for kind,items in market_frames.items():
+            if not items:continue
+            d=pd.concat(items,ignore_index=True)
+            fig,ax=plt.subplots(figsize=(9,5)); exported=[]
+            quantiles=np.linspace(.01,.99,99)
+            for c in CASES:
+                vals=[]
+                for seed,g in d[d.configuration.eq(c)].groupby('seed'):
+                    if 'unit_id' in g:
+                        units=list(g.groupby('unit_id'))
+                        if len(units)!=expected_agents:continue
+                        vals.append(np.mean([np.quantile(v.value,quantiles) for _,v in units],axis=0))
+                    else: vals.append(np.quantile(g.value,quantiles))
+                if not vals:continue
+                arr=np.array(vals);m=arr.mean(axis=0);sd=arr.std(axis=0,ddof=1) if len(arr)>1 else np.zeros(len(quantiles))
+                ax.plot(quantiles*100,m,color=COLORS[c],label=f'{LABELS[c]} (n={len(arr)})')
+                ax.fill_between(quantiles*100,m-sd,m+sd,color=COLORS[c],alpha=.14)
+                exported.extend({'configuration':c,'percentile':p*100,'mean':y,'sd':z,'n':len(arr)} for p,y,z in zip(quantiles,m,sd))
+            if not exported:plt.close(fig);continue
+            ax.set(xlabel='Percentile within run',ylabel={'bid_price':'Bid price [€/MWh]','clearing_price':'Clearing price [€/MWh]','bid_cost_proxy':'Bid minus matched marginal cost [€/MWh]'}[kind])
+            ax.set_title('Diagnostic export; final policy not verified' if kind!='bid_cost_proxy' else 'Diagnostic proxy; policy and cost definition not verified')
+            ax.legend();pd.DataFrame(exported).to_csv(output/f'pilot_{kind}_quantiles.csv',index=False)
+            save(f'pilot_{kind}_distribution')
+
 
 
 def main():
@@ -27,7 +360,12 @@ def main():
     p.add_argument('--diagnostics',action='store_true',help='Also plot secondary diagnostic metrics (all remain in CSV).')
     p.add_argument('--collect',action='store_true',help='Read missing run exports from TimescaleDB using plot_results.py. No simulation is launched.')
     p.add_argument('--refresh',action='store_true',help='Re-export all runs (requires --collect).')
+    p.add_argument('--no-show',action='store_true',help='Save plots without opening the interactive gallery.')
+    p.add_argument('--dpi',type=int,default=600,help='PNG export resolution (default 600).')
+    p.add_argument('--clip-threshold',type=float,default=1.0,help='Descriptive norm exceedance threshold; not proof of clipping.')
+    p.add_argument('--early-updates',type=int,default=80,help='Number of initial per-agent critic updates for diagnostics.')
     a=p.parse_args()
+    if a.dpi<=0 or a.clip_threshold<=0 or a.early_updates<=0: p.error('Positive dpi, clip threshold and early update count required.')
     if a.refresh and not a.collect: p.error('--refresh requires --collect')
     manifest=pd.read_csv(a.manifest,dtype={'scenario':str,'configuration':str,'seed':str,'simulation':str})
     required=['scenario','configuration','seed','simulation','initial_episodes','final_policy_verified']
@@ -43,13 +381,14 @@ def main():
         if any(len(s)!=10 or s!=seedsets[0] for s in seedsets): raise ValueError('Official comparisons require the same ten distinct seeds in each case.')
     source=Path(a.source); output=Path(a.output)/a.scenario/('pilot' if a.allow_partial else 'full')
     output.mkdir(parents=True,exist_ok=True)
-    notes=[]
+    notes=[]; plot_paths=[]
     def note(s): notes.append(s); print('NOTE:',s)
     if a.allow_partial: note('PILOT ONLY: missing runs and unequal budgets may affect comparisons.')
     def save(name):
         if a.allow_partial: plt.gcf().suptitle('PILOT – not an official comparison',fontsize=10)
         plt.tight_layout()
-        for ext in ['png','svg']: plt.savefig(output/f'{name}.{ext}',dpi=600,bbox_inches='tight')
+        for ext in ['png','svg']: plt.savefig(output/f'{name}.{ext}',dpi=a.dpi,bbox_inches='tight')
+        plot_paths.append(output/f'{name}.png')
         plt.close()
     def read(run,name):
         path=source/run.simulation/f'{name}.csv'
@@ -80,7 +419,7 @@ def main():
                 timing=json.loads(tp.read_text(encoding='utf-8')) if tp.exists() else None
                 single.analyze(rl, *[query(t) for t in ['rl_grad_params','rl_meta','market_orders','market_meta']],source/run.simulation,timing=timing)
         finally: engine.dispose()
-    summaries=[]; curves={k:[] for k in ['reward','coverage','acf','clearing','actor_gradient','critic_gradient']}; distributions={k:[] for k in ['bids','markup']}
+    summaries=[]; curves={k:[] for k in ['reward','coverage','acf','clearing','actor_gradient','critic_gradient']}; distributions={k:[] for k in ['bids','markup']}; raw_frames=[]; market_frames={k:[] for k in ['bid_price','clearing_price','bid_cost_proxy']}
     for run in manifest.itertuples(index=False):
         s=read(run,'run_summary')
         if s.empty:
@@ -105,6 +444,49 @@ def main():
         if not noise.empty and len(noise)==expected_agents*2:
             for col in ['rms','action_boundary_fraction','missing_clean_fraction']:
                 r[f'noise_{col}']=noise[col].mean(skipna=False)
+        # New raw-gradient and loss measurements (equal agent weighting).
+        raw=read(run,'gradient_update_data')
+        if not raw.empty:
+            raw_frames.append(raw.assign(**tag))
+            r.update(raw_run_metrics(raw,expected_agents,a.clip_threshold))
+        else: note(f'{run.simulation}: no raw gradient update data; extended loss diagnostics unavailable.')
+        # Evaluation AUC is normalized by its actual observed interval.
+        try:
+            start,end=float(r.get('evaluation_auc_start_step',np.nan)),float(r.get('evaluation_auc_end_step',np.nan))
+            r['normalized_evaluation_auc']=float(r.get('evaluation_auc',np.nan))/(end-start) if end>start else np.nan
+        except (ValueError,TypeError): r['normalized_evaluation_auc']=np.nan
+        ac=read(run,'autocorrelation_run')
+        if not ac.empty:
+            for d in [0,1]:
+                v=ac[(ac.dimension==d)&(ac.lag==1)].acf
+                if len(v)==1:r[f'acf_lag1_action_{d}']=v.iloc[0]
+        # Check available evaluation noise evidence. Missing means unverified, not noisy.
+        checks=[r.get(f'eval_clean_missing_fraction_{d}',np.nan) for d in [0,1]]+[r.get(f'eval_noise_max_abs_{d}',np.nan) for d in [0,1]]
+        r['eval_noise_logging_verified_zero']=all(pd.notna(v) and v==0 for v in checks)
+        # Pilot economic exports are explicitly NOT presented as final-policy data.
+        if a.allow_partial:
+            bid=read(run,'market_run_bids')
+            clear=read(run,'market_run_clearing_prices')
+            mc=read(run,'last_periodic_evaluation_marginal_cost')
+            if not bid.empty and {'unit_id','price'}<=set(bid) and bid.unit_id.nunique()==expected_agents and bid.price.notna().all():
+                market_frames['bid_price'].append(bid[['unit_id','price']].rename(columns={'price':'value'}).assign(**tag))
+                r['pilot_median_bid_price']=bid.groupby('unit_id').price.median().mean()
+                if not mc.empty and {'datetime','unit','marginal_cost'}<=set(mc) and 'start_time' in bid:
+                    b=bid.copy();m=mc.rename(columns={'datetime':'start_time','unit':'unit_id'}).copy()
+                    b['start_time']=pd.to_datetime(b.start_time);m['start_time']=pd.to_datetime(m.start_time)
+                    keys=['unit_id','start_time']
+                    if not m.duplicated(keys).any():
+                        j=b.merge(m[keys+['marginal_cost']],on=keys,how='left',validate='many_to_one')
+                        r['pilot_bid_cost_match_fraction']=j.marginal_cost.notna().mean()
+                        if r['pilot_bid_cost_match_fraction']==1:
+                            j['value']=j.price-j.marginal_cost
+                            market_frames['bid_cost_proxy'].append(j[['unit_id','value']].assign(**tag))
+                            r['pilot_median_bid_cost_proxy']=j.groupby('unit_id').value.median().mean()
+            if not clear.empty and 'price' in clear and clear.price.notna().all():
+                if 'market_id' in clear:clear=clear[clear.market_id=='EOM']
+                if not clear.empty:
+                    r['pilot_mean_clearing_price']=clear.price.mean()
+                    market_frames['clearing_price'].append(clear[['price']].rename(columns={'price':'value'}).assign(**tag))
         summaries.append({**r,**tag})
         def add(kind,df):
             if not df.empty: curves[kind].append(df.assign(**tag))
@@ -163,7 +545,7 @@ def main():
             g=stats[stats.configuration==case].sort_values(x)
             if g.empty: continue
             xx=g[x].to_numpy(); yy=g['mean'].to_numpy(float); sd=g.sd.to_numpy(float)
-            plt.plot(xx,yy,marker='o' if len(g)<30 else None,color=COLORS[case],label=f'{LABELS[case]} (n={g.n.min()}–{g.n.max()})')
+            plt.plot(xx,yy,marker='o' if len(g)<30 else None,color=COLORS[case],label=f'{LABELS[case]} (n={g.n.min()})' if g.n.min()==g.n.max() else f'{LABELS[case]} (n={g.n.min()}–{g.n.max()})')
             if np.isfinite(sd).any(): plt.fill_between(xx,yy-sd,yy+sd,color=COLORS[case],alpha=.14)
         plt.xlabel(xlabel); plt.ylabel(ylabel); plt.title(title); plt.legend()
         if kind=='acf': plt.ylim(-1,1); plt.axhline(0,color='gray',linestyle='--',linewidth=.8)
@@ -178,22 +560,38 @@ def main():
     curve('clearing','product_start','price','Simulation time','Clearing price [€/MWh]','Final market clearing price (mean ± SD across runs)')
     metrics=[('mean_final_coverage_percent','Final coverage [%]'),('actor_gradient_median','Actor gradient median [–]'),('critic_gradient_median','Critic gradient median [–]'),('actor_gradient_std','Actor gradient SD [–]'),('critic_gradient_std','Critic gradient SD [–]'),('actor_gradient_p95','Actor gradient 95th percentile [–]'),('critic_gradient_p95','Critic gradient 95th percentile [–]'),('mean_absolute_eval_reward_change','Mean absolute evaluation reward change [–]'),('late_evaluation_reward_std','Late evaluation reward SD [–]'),('final_evaluation_reward','Final evaluation reward [–]'),('evaluation_auc','Evaluation reward AUC [reward × steps]'),('training_duration_seconds','Training duration [s]'),('final_profit_eur','Total learning-agent profit [€]'),('mean_clearing_price_eur_mwh','Mean clearing price [€/MWh]'),('noise_rms','Effective noise RMS [–]')]
     if runs.final_evaluation_reward.isna().any(): metrics.append(('last_periodic_evaluation_reward','Last periodic evaluation reward [–]'))
+    metrics += [
+        ('actor_gradient_raw_mean','Mean actor gradient L2 norm'),
+        ('critic_gradient_raw_mean','Mean critic gradient L2 norm'),
+        ('critic_loss_raw_mean','Mean critic loss'),
+        ('critic_loss_raw_std','Within-run critic loss SD'),
+        ('critic_gradient_above_threshold_percent',f'Critic norm > {a.clip_threshold:g} [%] (not verified clipping)'),
+        ('evaluation_reward_std_within_run','Within-run evaluation reward SD'),
+        ('normalized_evaluation_auc','Normalized evaluation AUC [reward]'),
+        ('acf_lag1_action_0','Lag-1 ACF, action dimension 1'),
+        ('acf_lag1_action_1','Lag-1 ACF, action dimension 2'),
+    ]
+    if a.allow_partial:
+        metrics += [('last_periodic_evaluation_profit_eur','Last periodic evaluation profit [€]'),
+                    ('pilot_median_bid_price','Pilot median bid price [€/MWh]'),
+                    ('pilot_mean_clearing_price','Pilot mean clearing price [€/MWh]'),
+                    ('pilot_median_bid_cost_proxy','Pilot bid-minus-cost proxy [€/MWh]; policy unverified')]
     stat_rows=[]; paired=[]
     for col,label in metrics:
         if col not in runs: note(f'{col}: not available.'); continue
         data=runs[['configuration','seed',col]].dropna()
-        if col=='evaluation_auc' and not data.empty:
+        if col in ['evaluation_auc','normalized_evaluation_auc'] and not data.empty:
             valid=runs.dropna(subset=[col]); bounds=valid[['evaluation_auc_start_step','evaluation_auc_end_step']].drop_duplicates()
             if len(bounds)!=1: note('AUC omitted: different evaluation intervals.'); continue
         groups=[(c,data.loc[data.configuration==c,col].to_numpy(float)) for c in CASES]
         for c,values in groups:
-            if len(values): stat_rows.append({'metric':col,'configuration':c,'n':len(values),'mean':np.mean(values),'sd':np.std(values,ddof=1) if len(values)>1 else np.nan,'median':np.median(values)})
+            stat_rows.append({'metric':col,'configuration':c,'n':len(values),'mean':np.mean(values) if len(values) else np.nan,'sd':np.std(values,ddof=1) if len(values)>1 else np.nan,'median':np.median(values) if len(values) else np.nan})
         if not a.allow_partial and any(len(v)!=10 for _,v in groups): note(f'{col}: incomplete official data; plot omitted.'); continue
         groups=[(c,v) for c,v in groups if len(v)]
         if not groups: continue
         optional={'actor_gradient_median','critic_gradient_median','actor_gradient_p95','critic_gradient_p95','late_evaluation_reward_std','mean_clearing_price_eur_mwh','noise_rms'}
         if a.diagnostics or col not in optional:
-            fig,ax=plt.subplots(figsize=(8,5)); ax.boxplot([v for _,v in groups],showfliers=False)
+            fig,ax=plt.subplots(figsize=(8,5)); ax.boxplot([v for _,v in groups],showfliers=False,showmeans=True)
             for i,(c,v) in enumerate(groups,1): ax.scatter(np.linspace(i-.09,i+.09,len(v)),v,s=18,color=COLORS[c],alpha=.8,zorder=3)
             ax.set_xticks(range(1,len(groups)+1),[f'{LABELS[c]}\n(n={len(v)})' for c,v in groups]); ax.set_ylabel(label); ax.set_title(label); save(col)
         wide=data.pivot(index='seed',columns='configuration',values=col)
@@ -219,9 +617,24 @@ def main():
         for c,g in st.groupby('configuration'):
             plt.stairs(g.sort_values('bin')['mean'],edges,label=f'{LABELS[c]} (n={g.n.min()})',color=COLORS[c])
         plt.legend(); plt.xlabel('Submitted bid price [€/MWh]' if kind=='bids' else 'Bid markup [€/MWh]'); plt.ylabel('Offers per bin [%]'); plt.title('Final market offers: mean distribution across runs'); save(f'{kind}_distribution')
+    additional_plots(raw_frames,concat(curves['reward']),market_frames,runs,counts,
+                     1 if a.scenario=='02a' else 5,a.allow_partial,a.clip_threshold,a.early_updates,output,save,note)
+    pd.DataFrame(stat_rows,columns=['metric','configuration','n','mean','sd','median']).to_csv(output/'proposal_metric_summary.csv',index=False)
+    quality_cols=['configuration','seed','simulation','eval_noise_logging_verified_zero',
+                  'final_evaluation_reward','final_profit_eur','training_duration_seconds','pilot_bid_cost_match_fraction']
+    runs.reindex(columns=quality_cols).to_csv(output/'evaluation_data_quality.csv',index=False)
+    print('\nAggregate results (mean across available runs):')
+    if stat_rows:
+        print(pd.DataFrame(stat_rows).pivot(index='metric',columns='configuration',values='mean').round(5).to_string())
+    note('Raw diagnostics aggregate updates within each learning agent, then agents within each seed, then seeds within each case. The similar-loss graph averages agent medians within each seed, then across seeds.')
+    note('Pilot market diagnostics are not verified final-policy results. Timestamp matching alone does not verify policy identity or cost definition.')
+    note('Logged environment steps may be reconstructed from exports; AUC uses only the common recorded evaluation interval.')
     note('SD bands describe variability between runs, not confidence intervals. Gradient summary averages agent-level statistics; not independent agent replicates.')
     note('Manifest seeds and policy verification are user declarations, not proof of actual RNG state or checkpoint identity. Check run metadata independently.')
     (output/'analysis_notes.txt').write_text('\n'.join(notes),encoding='utf-8')
     print('Saved comparison:',output.resolve())
+    if not a.no_show:
+        show_gallery(plot_paths,note)
+        (output/'analysis_notes.txt').write_text('\n'.join(notes),encoding='utf-8')
 
 if __name__=='__main__': main()
