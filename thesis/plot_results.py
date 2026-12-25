@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 from sqlalchemy import create_engine, text
 
 # Change these for each run. Keep bin count and lag range fixed in comparisons.
-simulation = "example_02a_c2_seed_01"
+simulation = "example_02a_c2_only_critic_seed_01"
 initial_episodes = 5
 bins = 20
 max_lag = 24
