@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 import torch as th
+import numpy as np
 from mango import Role
 
 from assume.common.base import LearningConfig, LearningStrategy
@@ -802,3 +803,26 @@ class Learning(Role):
 
         # Number of network updates (with `self.gradient_steps`) during this episode
         self.update_steps += 1
+
+    def initialize_pink_noise(self, episode_steps, episode, run_seed):
+
+        for agent_index, (unit_id, strategy) in enumerate(
+            sorted(self.rl_strats.items())
+        ):
+
+            if (
+                strategy.learning_mode
+                and not strategy.evaluation_mode
+                and not strategy.collect_initial_experience_mode
+            ):
+
+                rng = np.random.default_rng(
+                    np.random.SeedSequence(
+                        [run_seed, episode, agent_index]
+                    )
+                )
+
+                strategy.action_noise.enable_pink_noise(
+                    episode_steps=episode_steps,
+                    rng=rng
+                )

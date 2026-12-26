@@ -1404,6 +1404,16 @@ def run_learning(
 
     eval_episode = 1
 
+    # Pink noise configuration
+    config = world.scenario_data["config"]
+
+    episode_steps = len(world.scenario_data["index"])
+
+    run_seed = config.get("seed", 42)
+
+    if run_seed is None:
+        run_seed = np.random.SeedSequence().entropy
+
     for episode in tqdm(
         range(1, world.learning_role.learning_config.training_episodes + 1),
         desc="Training Episodes",
@@ -1417,7 +1427,26 @@ def run_learning(
             )
             world.learning_role.load_inter_episodic_data(inter_episodic_data)
 
+        # Initialize pink noise for the current training episode
+        world.learning_role.initialize_pink_noise(
+            episode_steps=episode_steps,
+            episode=episode,
+            run_seed=run_seed
+        )   
+
         world.run()
+
+        for unit_id, strategy in world.learning_role.rl_strats.items():
+
+            sequence = strategy.action_noise.pink_sequence
+
+            if sequence is not None:
+
+                print(
+                    f"Episode {episode}, Agent {unit_id}: "
+                    f"{sequence.step}/{sequence.episode_steps} "
+                    f"noise values used"
+                )
 
         world.learning_role.tensor_board_logger.update_tensorboard()
 

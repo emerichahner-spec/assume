@@ -10,6 +10,8 @@ from typing import TypedDict
 import numpy as np
 import torch as th
 
+import colorednoise as cn
+
 logger = logging.getLogger(__name__)
 
 
@@ -27,39 +29,48 @@ Schedule = Callable[[float], float]
 
 
 class NormalActionNoise:
-    """
-    A Gaussian action noise that supports direct tensor creation on a given device.
-    """
 
-    def __init__(self, action_dimension, mu=0.0, sigma=0.1, scale=1.0, dt=0.9998):
+    def __init__(self, action_dimension, mu=0.0, sigma=0.1,
+                 scale=1.0, dt=0.9998):
+
         self.act_dimension = action_dimension
         self.mu = mu
         self.sigma = sigma
         self.scale = scale
         self.dt = dt
 
+        self.pink_sequence = None
+
+    def enable_pink_noise(self, episode_steps, rng=None):
+
+        self.pink_sequence = PinkNoiseSequence(
+            action_dimension=self.act_dimension,
+            episode_steps=episode_steps,
+            rng=rng
+        )
+
     def noise(self, device=None, dtype=th.float):
-        """
-        Generates noise using torch.normal(), ensuring efficient execution on GPU if needed.
 
-        Args:
-        - device (torch.device, optional): Target device (e.g., 'cuda' or 'cpu').
-        - dtype (torch.dtype, optional): Data type of the tensor (default: torch.float32).
+        if self.pink_sequence is not None:
 
-        Returns:
-        - torch.Tensor: Noise tensor on the specified device.
-        """
-        return (
-            self.dt
-            * self.scale
-            * th.normal(
+            noise = self.pink_sequence.sample(
+                device=device,
+                dtype=dtype
+            )
+
+            noise = self.mu + self.sigma * noise
+
+        else:
+
+            noise = th.normal(
                 mean=self.mu,
                 std=self.sigma,
                 size=(self.act_dimension,),
                 dtype=dtype,
-                device=device,
+                device=device
             )
-        )
+
+        return self.dt * self.scale * noise
 
     def update_noise_decay(self, updated_decay: float):
         self.dt = updated_decay
@@ -372,3 +383,35 @@ def resolve_device(requested: str) -> th.device:
         logging.warning("Invalid device string %r, falling back to CPU", requested)
 
     return th.device("cpu")
+
+class PinkNoiseSequence:
+
+    def __init__(self, action_dimension, episode_steps, rng=None):
+        self.action_dimension = action_dimension
+        self.episode_steps = episode_steps
+        self.rng = np.random.default_rng(rng)
+        self.reset()
+
+    def reset(self):
+        self.sequence = cn.powerlaw_psd_gaussian(
+            exponent=1.0,
+            size=(self.action_dimension, self.episode_steps),
+            random_state=self.rng
+        )
+
+        self.step = 0
+
+    def sample(self, device=None, dtype=th.float32):
+
+        if self.step >= self.episode_steps:
+            raise IndexError("Pink noise sequence exhausted")
+
+        noise = self.sequence[:, self.step]
+
+        self.step += 1
+
+        return th.as_tensor(
+            noise,
+            device=device,
+            dtype=dtype
+        )
