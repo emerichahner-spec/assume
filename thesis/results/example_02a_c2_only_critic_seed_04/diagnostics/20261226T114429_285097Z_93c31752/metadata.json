@@ -1,0 +1,12 @@
+{
+  "simulation_id": "example_02a_c2_only_critic_seed_04",
+  "run_id": "20261226T114429_285097Z_93c31752",
+  "started_utc": "2026-12-26T11:44:29.285097+00:00",
+  "source": "run_learning",
+  "sampling": "first 100 critic updates, then every 50th critic or actor update",
+  "status": "returned",
+  "ended_utc": "2026-12-26T12:38:17.699020+00:00",
+  "critic_updates": 7600,
+  "actor_updates": 3800,
+  "records": 250
+}

@@ -4,6 +4,8 @@ Plots are saved as PNG/SVG and opened in a navigable gallery by default.
 Examples:
     python compare_runs.py --scenario 02a --allow-partial
     python compare_runs.py --scenario 02b --diagnostics --no-show
+    python compare_runs.py --scenario 02a --comparison ln-placement --diagnostics
+    python compare_runs.py --scenario 02a --comparison ln-placement --diagnostics --collect
 """
 from pathlib import Path
 import argparse
@@ -17,9 +19,27 @@ if '--no-show' in sys.argv or (sys.platform.startswith('linux') and not (os.envi
     matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-CASES = ['C1', 'C2', 'C3', 'C4']
-LABELS = {'C1':'Baseline', 'C2':'LN', 'C3':'LN + Pink', 'C4':'LN + Parameter'}
-COLORS = dict(zip(CASES, ['#555555','#0072B2','#D55E00','#009E73']))
+STANDARD_CASES = ['C1', 'C2', 'C3', 'C4']
+LN_PLACEMENT_CASES = ['C1', 'C2', 'C2_ONLY_CRITIC', 'C2_ONLY_ACTOR']
+ALL_CASES = STANDARD_CASES + ['C2_ONLY_CRITIC', 'C2_ONLY_ACTOR']
+CASES = STANDARD_CASES.copy()
+EXPECTED_SEEDS = 5
+LABELS = {'C1':'Baseline', 'C2':'LN Actor + Critic', 'C3':'LN + Pink',
+          'C4':'LN + Parameter', 'C2_ONLY_CRITIC':'LN Critic only',
+          'C2_ONLY_ACTOR':'LN Actor only'}
+COLORS = {'C1':'#555555','C2':'#0072B2','C3':'#D55E00','C4':'#009E73',
+          'C2_ONLY_CRITIC':'#CC79A7','C2_ONLY_ACTOR':'#E69F00'}
+CASE_ID = {'C1':'c1','C2':'c2','C3':'c3','C4':'c4',
+           'C2_ONLY_CRITIC':'c2_only_critic','C2_ONLY_ACTOR':'c2_only_actor'}
+
+def automatic_manifest(scenario, cases, n_seeds):
+    """Build expected run IDs; final-policy status is deliberately unverified."""
+    return pd.DataFrame([
+        {'scenario': scenario, 'configuration': case, 'seed': f'{seed:02d}',
+         'simulation': f'example_{scenario}_{CASE_ID[case]}_seed_{seed:02d}',
+         'initial_episodes': 5, 'final_policy_verified': 'false'}
+        for case in cases for seed in range(1, n_seeds+1)
+    ])
 plt.rcParams.update({'figure.dpi':150,'savefig.dpi':600,'font.size':11,
                      'axes.grid':True,'grid.alpha':.2,'svg.fonttype':'path'})
 
@@ -112,10 +132,10 @@ def seed_aggregate(data, x, value):
 
 
 def complete_points(stats, x, counts, partial):
-    """Official comparisons use shared points with all ten seeds.
+    """Official comparisons use shared points with all requested seeds.
     In pilot mode the n column/legend discloses any available-data subset."""
     if stats.empty or partial: return stats
-    full=stats[stats.n==10]
+    full=stats[stats.n==EXPECTED_SEEDS]
     shared=set.intersection(*(set(full.loc[full.configuration==c,x]) for c in CASES))
     return full[full[x].isin(shared)]
 
@@ -257,8 +277,8 @@ def additional_plots(raw_frames, rewards, market_frames, runs, counts, expected_
         t=seed_aggregate(d,'loss_bin','value')
         t.to_csv(output/'similar_loss_statistics.csv',index=False)
         # Compare only intervals in which EVERY available run contributed;
-        # official mode furthermore requires all ten runs in all cases.
-        expected=counts if partial else pd.Series(10,index=CASES)
+        # official mode furthermore requires all requested runs in all cases.
+        expected=counts if partial else pd.Series(EXPECTED_SEEDS,index=CASES)
         active=[c for c in CASES if expected[c]>0]
         shared=[b for b in sorted(t.loss_bin.unique()) if all(
             len(t[(t.configuration==c)&(t.loss_bin==b)&(t.n==expected[c])])==1 for c in active)]
@@ -287,7 +307,7 @@ def additional_plots(raw_frames, rewards, market_frames, runs, counts, expected_
                     if len(agents)!=expected_agents:continue
                     seed_cdfs.append(np.mean([np.searchsorted(np.sort(v),grid,side='right')/len(v)*100 for v in agents],axis=0))
                 n=len(seed_cdfs)
-                if n==0 or (not partial and n!=10):continue
+                if n==0 or (not partial and n!=EXPECTED_SEEDS):continue
                 a=np.array(seed_cdfs);m=a.mean(axis=0);sd=a.std(axis=0,ddof=1) if n>1 else np.zeros(len(grid))
                 ax.plot(grid,m,color=COLORS[c],label=f'{LABELS[c]} (n={n})')
                 ax.fill_between(grid,np.maximum(m-sd,0),np.minimum(m+sd,100),color=COLORS[c],alpha=.14)
@@ -350,14 +370,262 @@ def additional_plots(raw_frames, rewards, market_frames, runs, counts, expected_
 
 
 
+# Sampled training diagnostics written by assume.reinforcement_learning.algorithms.diagnostics.
+# Kept separate from full-update CSV metrics because sampling is non-uniform.
+JSON_ID_COLUMNS = {
+    'schema_version','simulation_id','run_id','update','local_update','step_in_call',
+    'agent','completed_episodes','episode','learning_rate','clip_threshold','actor_updated'
+}
+
+def load_json_diagnostics(run, root, raw, expected_agents, session_policy, note):
+    """Return records and an audit row; never merge different training sessions."""
+    import json
+    base = root / run.simulation / 'diagnostics'
+    quality = {'configuration':run.configuration,'seed':run.seed,'simulation':run.simulation,
+               'status':'missing','session_id':'','path':'','records':0,'critic_updates':np.nan,
+               'actor_updates':np.nan,'csv_critic_updates_per_agent':np.nan,
+               'session_candidates':0,'message':''}
+    files = sorted(set(base.rglob('diagnostics.jsonl')) | set(base.rglob('diagnostics.json'))) if base.is_dir() else []
+    quality['session_candidates'] = len(files)
+    def reject(message, status='invalid'):
+        quality.update(status=status,message=message)
+        note(f'{run.simulation}: JSON diagnostics {status}: {message}')
+        return None, quality
+    if not files:
+        return reject('No diagnostics.jsonl or diagnostics.json found under '+str(base),'missing')
+    eligible = []
+    rejected = []
+    for path in files:
+        try:
+            meta = json.loads((path.parent/'metadata.json').read_text(encoding='utf-8-sig'))
+            if not isinstance(meta,dict):
+                raise ValueError('metadata is not an object')
+            if meta.get('simulation_id') != run.simulation or not meta.get('run_id'):
+                raise ValueError('metadata simulation/run ID mismatch')
+            if meta.get('status') != 'returned':
+                raise ValueError(f"session status={meta.get('status')!r}, not returned")
+            if not meta.get('ended_utc'):
+                raise ValueError('missing completion timestamp')
+            eligible.append((path,meta))
+        except (OSError,ValueError,TypeError) as exc:
+            rejected.append(f'{path.parent.name}: {exc}')
+    if not eligible:
+        return reject('; '.join(rejected))
+    if len(eligible)>1:
+        if session_policy!='latest':
+            return reject('Multiple completed sessions: '+', '.join(m['run_id'] for _,m in eligible)+
+                          '. Select explicitly with --json-session latest or retain only the intended session.','ambiguous')
+        # Explicit opt-in; a later completed session is not proof of DB/checkpoint identity.
+        eligible.sort(key=lambda item:(str(item[1]['ended_utc']),str(item[0])))
+        note(f'{run.simulation}: selected latest completed JSON session; DB identity is not independently verified.')
+    path,meta=eligible[-1]
+    quality.update(session_id=meta['run_id'],path=str(path),
+                   critic_updates=meta.get('critic_updates',np.nan),
+                   actor_updates=meta.get('actor_updates',np.nan),
+                   sampling=meta.get('sampling',''),
+                   started_utc=meta.get('started_utc',''),ended_utc=meta.get('ended_utc',''))
+    try:
+        if path.suffix=='.jsonl':
+            with path.open(encoding='utf-8-sig') as file:
+                records=[json.loads(line) for line in file if line.strip()]
+        else:
+            obj=json.loads(path.read_text(encoding='utf-8-sig'))
+            records=obj if isinstance(obj,list) else obj.get('records') if isinstance(obj,dict) else None
+        if not isinstance(records,list) or not records or not all(isinstance(r,dict) for r in records):
+            raise ValueError('empty or invalid record list')
+        if any(r.get('simulation_id')!=run.simulation or r.get('run_id')!=meta['run_id'] for r in records):
+            raise ValueError('record simulation/run ID mismatch')
+        if 'records' in meta and int(meta['records'])!=len(records):
+            raise ValueError('metadata record count differs from actual count')
+        df=pd.json_normalize(records,sep='.')
+        if not {'update','agent','schema_version'}<=set(df):
+            raise ValueError('missing update, agent or schema_version')
+        if not df.schema_version.eq(2).all():
+            raise ValueError('unsupported diagnostics schema (expected version 2)')
+        df['update']=pd.to_numeric(df['update'],errors='raise')
+        if (df['update'].isna().any() or (df['update']<1).any() or
+                (df['update']%1!=0).any() or df.agent.isna().any()):
+            raise ValueError('invalid update index or agent')
+        if df.duplicated(['agent','update']).any():
+            raise ValueError('duplicate agent/update records')
+        if df.agent.nunique()!=expected_agents:
+            raise ValueError(f'expected {expected_agents} learning agents, found {df.agent.nunique()}')
+        if 'critic_updates' in meta and df['update'].max()>int(meta['critic_updates']):
+            raise ValueError('sample update exceeds metadata critic update count')
+        if raw is not None and not raw.empty and {'unit','logged_update'}<=set(raw):
+            csv_counts=raw.groupby('unit').logged_update.nunique()
+            if len(csv_counts)==expected_agents:
+                quality['csv_critic_updates_per_agent']=';'.join(str(int(v)) for v in csv_counts)
+                if set(df.agent.astype(str).unique())!=set(csv_counts.index.astype(str)):
+                    raise ValueError('JSON and CSV learning-agent IDs differ')
+                if 'critic_updates' in meta and (csv_counts!=int(meta['critic_updates'])).any():
+                    raise ValueError('metadata critic update count differs from CSV exports; possibly a different run')
+        quality.update(status='loaded',message='; '.join(rejected),records=len(df),
+                       schema_version=2,first_update=int(df['update'].min()),last_update=int(df['update'].max()),
+                       learning_agents=df.agent.nunique())
+        return df,quality
+    except (OSError,ValueError,TypeError,KeyError) as exc:
+        return reject(str(exc))
+
+
+def json_diagnostics_analysis(manifest, raw_frames, root, expected_agents, session_policy, output, save, note, make_plots):
+    """Aggregate JSON measures within agents, then within seeds, then across seeds."""
+    audit=[]; run_rows=[]; curve_chunks=[]
+    raw_by_sim={str(d.simulation.iloc[0]):d for d in raw_frames if not d.empty}
+    for run in manifest.itertuples(index=False):
+        df,quality=load_json_diagnostics(run,root,raw_by_sim.get(run.simulation),expected_agents,session_policy,note)
+        audit.append(quality)
+        if df is None: continue
+        tag={'configuration':run.configuration,'seed':run.seed,'simulation':run.simulation}
+        # Only scalar numeric measures are aggregated; booleans are expressed as percent.
+        # Missing actor measurements (delayed policy updates) or missing LN modules stay NaN.
+        metric_cols=[]
+        for col in df.columns:
+            if col in JSON_ID_COLUMNS: continue
+            values=pd.to_numeric(df[col],errors='coerce').replace([np.inf,-np.inf],np.nan)
+            if col.endswith('.clip_threshold_exceeded') or col=='nonfinite_detected':
+                values=values.astype(float)*100.0
+                name=col+'_percent'
+            else: name=col
+            if values.notna().any():
+                df[name]=values
+                metric_cols.append(name)
+        if not metric_cols:
+            quality.update(status='invalid',message='no numeric measures')
+            continue
+        # The logger samples every early update and sparsely thereafter. Expose both,
+        # without treating the sampled mean as the mean of every training update.
+        for window,block in [('all_sampled',df),('after_update_100',df[df['update']>100])]:
+            if block.empty: continue
+            agent_group=block.groupby('agent')[metric_cols]
+            means=agent_group.mean(); sds=agent_group.std(); counts=agent_group.count()
+            for col in metric_cols:
+                if int(means[col].count())!=expected_agents: continue
+                run_rows.append({**tag,'window':window,'metric':col,
+                                 'mean':float(means[col].mean()),
+                                 'mean_within_agent_sd':float(sds[col].mean()) if sds[col].notna().all() else np.nan,
+                                 'n_sampled_observations':int(counts[col].sum()),
+                                 'n_agents':expected_agents})
+        # Seed-level update curves: the logger's global update index is stable across
+        # runs; no interpolation and no mixing early dense and later sparse points.
+        grouped=df.groupby('update')[metric_cols]
+        means=grouped.mean(); counts=grouped.count()
+        # Vectorized long-form conversion: avoid millions of Python dictionaries.
+        aligned=means.where(counts==expected_agents).rename_axis(index='update',columns='metric')
+        long=aligned.stack().rename('value').reset_index().dropna(subset=['value'])
+        if not long.empty:
+            long['configuration']=run.configuration
+            long['seed']=run.seed
+            for key in ['configuration','seed','metric']: long[key]=long[key].astype('category')
+            curve_chunks.append(long)
+    audit_df=pd.DataFrame(audit)
+    audit_df.to_csv(output/'json_diagnostics_quality.csv',index=False)
+    note('JSON diagnostics loaded: '+str(int(audit_df.status.eq('loaded').sum()))+'/'+str(len(audit_df))+
+         ' runs. The JSON plots are available-data comparisons; see json_diagnostics_quality.csv.')
+    if 'sampling' in audit_df:
+        sampled=audit_df.loc[audit_df.status.eq('loaded'),'sampling'].dropna()
+        if sampled.nunique()>1:
+            note('WARNING: loaded diagnostics use different sampling descriptions. Sampled means are not directly comparable without checking sampling schedules.')
+    if not run_rows:
+        note('No completed compatible JSON diagnostics available. Existing database/CSV comparisons are unchanged.')
+        return
+    per_run=pd.DataFrame(run_rows)
+    per_run.to_csv(output/'json_diagnostics_run_metrics.csv',index=False)
+    stats=per_run.groupby(['configuration','window','metric'])['mean'].agg(
+        mean='mean',sd='std',median='median',n='count').reset_index()
+    stats.to_csv(output/'json_diagnostics_configuration_statistics.csv',index=False)
+    if not curve_chunks:return
+    points=pd.concat(curve_chunks,ignore_index=True)
+    for key in ['configuration','seed','metric']: points[key]=points[key].astype('category')
+    if points.empty:return
+    # Guard against accidental duplicate records after flattening.
+    if points.duplicated(['configuration','seed','update','metric']).any():
+        raise ValueError('Duplicate JSON seed-level metric points')
+    curve_stats=points.groupby(['configuration','update','metric'],observed=True).value.agg(
+        mean='mean',sd='std',n='count').reset_index()
+    curve_stats.to_csv(output/'json_diagnostics_update_statistics.csv',index=False)
+    # Paired differences only where the same declared seed labels have measurements.
+    paired=[]
+    for (window,metric),g in per_run.groupby(['window','metric']):
+        wide=g.pivot(index='seed',columns='configuration',values='mean')
+        for i,ref in enumerate(CASES):
+            for case in CASES[i+1:]:
+                if ref in wide and case in wide:
+                    paired.extend({'window':window,'metric':metric,'comparison':f'{case}-{ref}',
+                                   'seed':seed,'difference':float(delta)}
+                                  for seed,delta in (wide[case]-wide[ref]).dropna().items())
+    pd.DataFrame(paired,columns=['window','metric','comparison','seed','difference']).to_csv(
+        output/'json_diagnostics_paired_seed_differences.csv',index=False)
+    note('JSON diagnostics: all_sampled means weight each logged record; after_update_100 excludes the densely sampled startup. '
+         'They are sampled diagnostics, not full-update estimates. Missing metrics are not imputed. '
+         'Gradient norm is not actual optimizer displacement; update_norm measures that directly. '
+         'Q1-Q2 disagreement is not a validated overestimation measure. '
+         'Activation zero fractions from Linear/LayerNorm hooks are not post-ReLU dormant-neuron rates.')
+    if not make_plots:return
+
+    def panels(name, title, specs):
+        available=[(key,label) for key,label in specs if key in set(curve_stats.metric)]
+        if not available:return
+        cols=2; rows=(len(available)+cols-1)//cols
+        fig,axes=plt.subplots(rows,cols,figsize=(11,max(4,3.8*rows)),squeeze=False)
+        for ax,(key,label) in zip(axes.flat,available):
+            d=curve_stats[curve_stats.metric.eq(key)]
+            plot_seed_curve(ax,d,'update',label,'Global critic update (sampled)',
+                            zero=key.endswith(('_norm','_l2','_rms','_percent','_std')) or key=='q1_q2_difference')
+            ax.set_title(label)
+        for ax in list(axes.flat)[len(available):]: ax.set_visible(False)
+        fig.suptitle(title+' — available seeds only',fontsize=12)
+        save(name)
+
+    for net in ['actor','critic']:
+        panels(f'json_{net}_gradient_clipping',f'{net.title()} gradients and clipping',[
+            (f'{net}.pre_clip.total_grad_l2','Pre-clip L2 norm'),
+            (f'{net}.post_clip.measured_total_grad_l2','Post-clip L2 norm'),
+            (f'{net}.pre_clip.measured_total_grad_rms','Pre-clip gradient RMS'),
+            (f'{net}.post_clip.measured_total_grad_rms','Post-clip gradient RMS'),
+            (f'{net}.clip_threshold_exceeded_percent','Clipping threshold exceeded [%]'),
+            (f'{net}_update_norm','Actual optimizer parameter-update L2 norm'),
+        ])
+    panels('json_q_values','Critic Q estimates (not true return)',[
+        ('q1.mean','Q1 batch mean'),('q2.mean','Q2 batch mean'),('target_q.mean','Target-Q batch mean'),
+        ('q1_q2_difference','Mean absolute Q1–Q2 difference')])
+    panels('json_training_losses','Losses and numerical checks',[
+        ('critic_loss','Critic loss'),('actor_loss','Actor loss'),
+        ('nonfinite_detected_percent','Nonfinite record fraction [%]')])
+    panels('json_actor_hidden_activations','Actor hidden layer feature SD',[
+        (f'actor.{layer}.output.mean_feature_std',f'{layer}: output feature SD')
+        for layer in ['FC1','FC2','LN1','LN2']])
+    panels('json_critic_hidden_activations','Critic hidden layer feature SD',[
+        (f'critic.{net}_layers.{layer}.output.mean_feature_std',f'{net.upper()} {layer}: output feature SD')
+        for net in ['q1','q2'] for layer in ['linear_1','linear_2','layernorm_1','layernorm_2']])
+    for net in ['actor','critic']:
+        # Layer-specific LN parameter values are in the CSV; show the pure
+        # LN metrics only for configurations that actually contain LN.
+        keys=sorted(k for k in set(curve_stats.metric) if k.startswith(net+'.')
+                    and (k.endswith('.gamma.mean') or k.endswith('.beta.mean')))
+        panels(f'json_{net}_ln_parameters',f'{net.title()} LayerNorm parameters',
+               [(k,k.removeprefix(net+'.')) for k in keys])
+
+
 def main():
+    global CASES, EXPECTED_SEEDS
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--manifest',default='thesis/run_manifest.csv')
+    p.add_argument('--manifest',default=None,
+                   help='Optional manifest CSV. Without it, standard mode uses thesis/run_manifest.csv; other modes build IDs automatically.')
+    p.add_argument('--comparison',choices=['standard','ln-placement','all'],default='standard',
+                   help='standard: C1–C4; ln-placement: baseline, both, critic-only, actor-only; all: all six.')
+    p.add_argument('--expected-seeds',type=int,default=5,
+                   help='Seeds per case (default: 5 for every comparison mode).')
     p.add_argument('--scenario',choices=['02a','02b'],required=True)
     p.add_argument('--source',default='thesis/figures')
     p.add_argument('--output',default='thesis/comparisons')
     p.add_argument('--allow-partial',action='store_true',help='Pilot only: permit missing runs and nonmatching budgets; show n at each point in CSV.')
-    p.add_argument('--diagnostics',action='store_true',help='Also plot secondary diagnostic metrics (all remain in CSV).')
+    p.add_argument('--diagnostics',action='store_true',help='Also plot secondary diagnostic metrics, including JSON diagnostics (JSON tables are exported automatically).')
+    p.add_argument('--diagnostics-root',default='thesis/results',
+                   help='Root of per-simulation results, with <simulation>/diagnostics/<run_id>/diagnostics.jsonl.')
+    p.add_argument('--skip-json-diagnostics',action='store_true',help='Do not read per-run diagnostics JSONL/JSON files.')
+    p.add_argument('--json-session',choices=['unique','latest'],default='unique',
+                   help='Require one completed session per simulation, or explicitly select the latest completed session.')
     p.add_argument('--collect',action='store_true',help='Read missing run exports from TimescaleDB using plot_results.py. No simulation is launched.')
     p.add_argument('--refresh',action='store_true',help='Re-export all runs (requires --collect).')
     p.add_argument('--no-show',action='store_true',help='Save plots without opening the interactive gallery.')
@@ -365,24 +633,44 @@ def main():
     p.add_argument('--clip-threshold',type=float,default=1.0,help='Descriptive norm exceedance threshold; not proof of clipping.')
     p.add_argument('--early-updates',type=int,default=80,help='Number of initial per-agent critic updates for diagnostics.')
     a=p.parse_args()
+    CASES = {'standard': STANDARD_CASES, 'ln-placement': LN_PLACEMENT_CASES,
+             'all': ALL_CASES}[a.comparison].copy()
+    EXPECTED_SEEDS = a.expected_seeds
+    if EXPECTED_SEEDS <= 0: p.error('Positive expected seed count required.')
     if a.dpi<=0 or a.clip_threshold<=0 or a.early_updates<=0: p.error('Positive dpi, clip threshold and early update count required.')
     if a.refresh and not a.collect: p.error('--refresh requires --collect')
-    manifest=pd.read_csv(a.manifest,dtype={'scenario':str,'configuration':str,'seed':str,'simulation':str})
+    if a.manifest is not None or a.comparison == 'standard':
+        manifest=pd.read_csv(a.manifest or 'thesis/run_manifest.csv',
+                             dtype={'scenario':str,'configuration':str,'seed':str,'simulation':str})
+    else:
+        manifest=automatic_manifest(a.scenario,CASES,EXPECTED_SEEDS)
     required=['scenario','configuration','seed','simulation','initial_episodes','final_policy_verified']
     if not set(required)<=set(manifest): raise ValueError(f'Manifest requires {required}')
     manifest=manifest[manifest.scenario==a.scenario].copy()
     if manifest.empty: raise ValueError('No matching scenario in manifest.')
     if manifest[required].isna().any().any(): raise ValueError('Missing manifest field.')
-    if not manifest.configuration.isin(CASES).all(): raise ValueError('Unknown configuration.')
+    # Accept both the case codes and the exact simulation-ID case components.
+    manifest['configuration']=manifest.configuration.str.strip().str.upper()
+    if not manifest.configuration.isin(ALL_CASES).all(): raise ValueError('Unknown configuration.')
+    manifest=manifest[manifest.configuration.isin(CASES)].copy()
+    if manifest.empty: raise ValueError('No matching configurations in manifest.')
+    # Normalize numeric seed labels (1 and 01 denote the same seed label).
+    manifest['seed']=manifest.seed.map(lambda value: f'{int(value):02d}' if str(value).isdigit() else str(value))
     if manifest.duplicated(['configuration','seed']).any() or manifest.simulation.duplicated().any(): raise ValueError('Duplicate run or seed in manifest.')
     if not manifest.final_policy_verified.astype(str).str.lower().isin(['true','false']).all(): raise ValueError('Use true or false for final_policy_verified.')
     if not a.allow_partial:
         seedsets=[set(manifest.loc[manifest.configuration==c,'seed']) for c in CASES]
-        if any(len(s)!=10 or s!=seedsets[0] for s in seedsets): raise ValueError('Official comparisons require the same ten distinct seeds in each case.')
-    source=Path(a.source); output=Path(a.output)/a.scenario/('pilot' if a.allow_partial else 'full')
+        if any(len(s)!=EXPECTED_SEEDS or s!=seedsets[0] for s in seedsets): raise ValueError(f'Complete comparisons require the same {EXPECTED_SEEDS} distinct seeds in each selected case.')
+    source=Path(a.source)
+    # Separate folders protect previous C1–C4 comparison outputs.
+    output=Path(a.output)/a.scenario
+    if a.comparison!='standard': output=output/a.comparison
+    output=output/('pilot' if a.allow_partial else 'full')
     output.mkdir(parents=True,exist_ok=True)
+    manifest.to_csv(output/'comparison_manifest.csv', index=False)
     notes=[]; plot_paths=[]
     def note(s): notes.append(s); print('NOTE:',s)
+    note(f'Comparison: {a.comparison}; cases: {CASES}; expected seeds per case: {EXPECTED_SEEDS}.')
     if a.allow_partial: note('PILOT ONLY: missing runs and unequal budgets may affect comparisons.')
     def save(name):
         if a.allow_partial: plt.gcf().suptitle('PILOT – not an official comparison',fontsize=10)
@@ -521,10 +809,10 @@ def main():
     counts=runs.groupby('configuration').seed.nunique().reindex(CASES,fill_value=0)
     counts.rename('n_runs').to_csv(output/'run_counts.csv')
     if not a.allow_partial:
-        if not (counts==10).all(): raise ValueError(f'Incomplete official run set: {counts.to_dict()}. Use --allow-partial for pilot.')
+        if not (counts==EXPECTED_SEEDS).all(): raise ValueError(f'Incomplete official run set: {counts.to_dict()}. Use --allow-partial for pilot.')
         for col in ['training_episodes','logged_environment_steps','initial_episodes_excluded','bins_per_dimension']:
             if runs[col].nunique(dropna=False)!=1: raise ValueError(f'Unequal {col}; check training budgets and settings.')
-        if not (runs.training_episodes==100).all() or not (runs.initial_episodes_excluded==5).all(): raise ValueError('Official proposal requires 100 episodes and 5 initial episodes.')
+        if not (runs.training_episodes==100).all() or not (runs.initial_episodes_excluded==5).all(): raise ValueError('Complete comparison requires 100 episodes and 5 initial episodes.')
     def concat(items): return pd.concat(items,ignore_index=True) if items else pd.DataFrame()
     def curve(kind,x,y,xlabel,ylabel,title,dimension=None):
         df=concat(curves[kind])
@@ -535,7 +823,7 @@ def main():
         stats=df.groupby(['configuration',x])[y].agg(mean='mean',sd='std',n='count').reset_index()
         stats.to_csv(output/f'{name}_curve_statistics.csv',index=False)
         if not a.allow_partial:
-            full=stats[stats.n==10]
+            full=stats[stats.n==EXPECTED_SEEDS]
             shared=set.intersection(*(set(full.loc[full.configuration==c,x]) for c in CASES))
             if len(shared)!=stats[x].nunique(): note(f'{name}: only shared complete points shown; missing points are not interpolated.')
             stats=full[full[x].isin(shared)]
@@ -586,7 +874,7 @@ def main():
         groups=[(c,data.loc[data.configuration==c,col].to_numpy(float)) for c in CASES]
         for c,values in groups:
             stat_rows.append({'metric':col,'configuration':c,'n':len(values),'mean':np.mean(values) if len(values) else np.nan,'sd':np.std(values,ddof=1) if len(values)>1 else np.nan,'median':np.median(values) if len(values) else np.nan})
-        if not a.allow_partial and any(len(v)!=10 for _,v in groups): note(f'{col}: incomplete official data; plot omitted.'); continue
+        if not a.allow_partial and any(len(v)!=EXPECTED_SEEDS for _,v in groups): note(f'{col}: incomplete official data; plot omitted.'); continue
         groups=[(c,v) for c,v in groups if len(v)]
         if not groups: continue
         optional={'actor_gradient_median','critic_gradient_median','actor_gradient_p95','critic_gradient_p95','late_evaluation_reward_std','mean_clearing_price_eur_mwh','noise_rms'}
@@ -595,7 +883,10 @@ def main():
             for i,(c,v) in enumerate(groups,1): ax.scatter(np.linspace(i-.09,i+.09,len(v)),v,s=18,color=COLORS[c],alpha=.8,zorder=3)
             ax.set_xticks(range(1,len(groups)+1),[f'{LABELS[c]}\n(n={len(v)})' for c,v in groups]); ax.set_ylabel(label); ax.set_title(label); save(col)
         wide=data.pivot(index='seed',columns='configuration',values=col)
-        for ref,c in [('C1','C2'),('C2','C3'),('C2','C4')]:
+        for ref,c in [('C1','C2'),('C2','C3'),('C2','C4'),
+                      ('C1','C2_ONLY_CRITIC'),('C1','C2_ONLY_ACTOR'),
+                      ('C2','C2_ONLY_CRITIC'),('C2','C2_ONLY_ACTOR'),
+                      ('C2_ONLY_CRITIC','C2_ONLY_ACTOR')]:
             if ref in wide and c in wide:
                 for seed,delta in (wide[c]-wide[ref]).dropna().items(): paired.append({'metric':col,'comparison':f'{c}-{ref}','seed':seed,'difference':delta})
     pd.DataFrame(stat_rows,columns=['metric','configuration','n','mean','sd','median']).to_csv(output/'configuration_statistics.csv',index=False)
@@ -612,13 +903,17 @@ def main():
             rows.extend({'configuration':c,'seed':seed,'bin':i,'percent':v} for i,v in enumerate(hist))
         if not rows: continue
         st=pd.DataFrame(rows).groupby(['configuration','bin']).percent.agg(mean='mean',sd='std',n='count').reset_index(); st['left']=st.bin.map(lambda i:edges[i]); st['right']=st.bin.map(lambda i:edges[i+1]); st.to_csv(output/f'{kind}_distribution_statistics.csv',index=False)
-        if not a.allow_partial and any((st.loc[st.configuration==c,'n']!=10).any() or st.loc[st.configuration==c].empty for c in CASES): note(f'{kind}: incomplete official data; plot omitted.'); continue
+        if not a.allow_partial and any((st.loc[st.configuration==c,'n']!=EXPECTED_SEEDS).any() or st.loc[st.configuration==c].empty for c in CASES): note(f'{kind}: incomplete official data; plot omitted.'); continue
         plt.figure(figsize=(9,5))
         for c,g in st.groupby('configuration'):
             plt.stairs(g.sort_values('bin')['mean'],edges,label=f'{LABELS[c]} (n={g.n.min()})',color=COLORS[c])
         plt.legend(); plt.xlabel('Submitted bid price [€/MWh]' if kind=='bids' else 'Bid markup [€/MWh]'); plt.ylabel('Offers per bin [%]'); plt.title('Final market offers: mean distribution across runs'); save(f'{kind}_distribution')
     additional_plots(raw_frames,concat(curves['reward']),market_frames,runs,counts,
                      1 if a.scenario=='02a' else 5,a.allow_partial,a.clip_threshold,a.early_updates,output,save,note)
+    if not a.skip_json_diagnostics:
+        json_diagnostics_analysis(manifest,raw_frames,Path(a.diagnostics_root),
+                                  1 if a.scenario=='02a' else 5,a.json_session,
+                                  output,save,note,a.diagnostics)
     pd.DataFrame(stat_rows,columns=['metric','configuration','n','mean','sd','median']).to_csv(output/'proposal_metric_summary.csv',index=False)
     quality_cols=['configuration','seed','simulation','eval_noise_logging_verified_zero',
                   'final_evaluation_reward','final_profit_eur','training_duration_seconds','pilot_bid_cost_match_fraction']

@@ -1,0 +1,51 @@
+Comparison: ln-placement; cases: ['C1', 'C2', 'C2_ONLY_CRITIC', 'C2_ONLY_ACTOR']; expected seeds per case: 5.
+example_02a_c1_seed_01: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c1_seed_02: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c1_seed_03: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c1_seed_04: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c1_seed_05: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_seed_01: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_seed_02: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_seed_03: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_seed_04: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_seed_05: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_only_critic_seed_01: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_only_critic_seed_02: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_only_critic_seed_03: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_only_critic_seed_04: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_only_critic_seed_05: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_only_actor_seed_01: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_only_actor_seed_02: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_only_actor_seed_03: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_only_actor_seed_04: final policy reward/profit not verified; kept separate from periodic reward.
+example_02a_c2_only_actor_seed_05: final policy reward/profit not verified; kept separate from periodic reward.
+clearing: no data.
+final_evaluation_reward: incomplete official data; plot omitted.
+training_duration_seconds: incomplete official data; plot omitted.
+final_profit_eur: incomplete official data; plot omitted.
+mean_clearing_price_eur_mwh: not available.
+bids: no verified complete exports.
+markup: no verified complete exports.
+example_02a_c1_seed_01: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c1_seed_01\diagnostics
+example_02a_c1_seed_02: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c1_seed_02\diagnostics
+example_02a_c1_seed_03: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c1_seed_03\diagnostics
+example_02a_c1_seed_04: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c1_seed_04\diagnostics
+example_02a_c1_seed_05: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c1_seed_05\diagnostics
+example_02a_c2_seed_01: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c2_seed_01\diagnostics
+example_02a_c2_seed_02: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c2_seed_02\diagnostics
+example_02a_c2_seed_03: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c2_seed_03\diagnostics
+example_02a_c2_seed_04: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c2_seed_04\diagnostics
+example_02a_c2_seed_05: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c2_seed_05\diagnostics
+example_02a_c2_only_critic_seed_01: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c2_only_critic_seed_01\diagnostics
+example_02a_c2_only_actor_seed_01: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c2_only_actor_seed_01\diagnostics
+example_02a_c2_only_actor_seed_02: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c2_only_actor_seed_02\diagnostics
+example_02a_c2_only_actor_seed_03: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c2_only_actor_seed_03\diagnostics
+example_02a_c2_only_actor_seed_04: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c2_only_actor_seed_04\diagnostics
+example_02a_c2_only_actor_seed_05: JSON diagnostics missing: No diagnostics.jsonl or diagnostics.json found under thesis\results\example_02a_c2_only_actor_seed_05\diagnostics
+JSON diagnostics loaded: 4/20 runs. The JSON plots are available-data comparisons; see json_diagnostics_quality.csv.
+JSON diagnostics: all_sampled means weight each logged record; after_update_100 excludes the densely sampled startup. They are sampled diagnostics, not full-update estimates. Missing metrics are not imputed. Gradient norm is not actual optimizer displacement; update_norm measures that directly. Q1-Q2 disagreement is not a validated overestimation measure. Activation zero fractions from Linear/LayerNorm hooks are not post-ReLU dormant-neuron rates.
+Raw diagnostics aggregate updates within each learning agent, then agents within each seed, then seeds within each case. The similar-loss graph averages agent medians within each seed, then across seeds.
+Pilot market diagnostics are not verified final-policy results. Timestamp matching alone does not verify policy identity or cost definition.
+Logged environment steps may be reconstructed from exports; AUC uses only the common recorded evaluation interval.
+SD bands describe variability between runs, not confidence intervals. Gradient summary averages agent-level statistics; not independent agent replicates.
+Manifest seeds and policy verification are user declarations, not proof of actual RNG state or checkpoint identity. Check run metadata independently.

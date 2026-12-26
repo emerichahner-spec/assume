@@ -1,0 +1,3 @@
+Environment steps are reconstructed from unique logged training decision times; verify completeness against simulator.
+Bid markup not computed: verify final market policy, cost definition and timestamp alignment first.
+Last periodic evaluation is not labelled final policy until verified.
