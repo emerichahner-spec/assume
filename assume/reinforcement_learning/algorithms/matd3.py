@@ -10,6 +10,17 @@ import torch as th
 from torch.nn import functional as F
 from torch.optim import AdamW
 
+from .diagnostics import (
+    tensor_stats,
+    record_activations,
+    record_gradients,
+    snapshot_parameters,
+    parameter_update_norm,
+    record_ln_parameters,
+    save_diagnostics,
+    get_diagnostics_session,
+)
+
 from assume.reinforcement_learning.algorithms.base_algorithm import RLAlgorithm
 from assume.reinforcement_learning.learning_utils import (
     polyak_update,
@@ -453,6 +464,7 @@ class TD3(RLAlgorithm):
         # Stack strategies for easier access
         strategies = list(self.learning_role.rl_strats.values())
         n_rl_agents = len(strategies)
+        diagnostics_session = get_diagnostics_session(self.learning_role)
 
         unit_params = [
             {
@@ -491,6 +503,13 @@ class TD3(RLAlgorithm):
 
         for step in range(self.learning_config.gradient_steps):
             self.n_updates += 1
+
+            # Automatic per-run sampling; the original delayed update schedule
+            # still uses self.n_updates, even when ASSUME recreates the role.
+            policy_delay = self.learning_config.policy_delay
+            actor_due = self.n_updates % policy_delay == 0
+            measure = diagnostics_session.next_update(actor_due)
+            diagnostics_by_unit = {}
 
             transitions = self.learning_role.buffer.sample(
                 self.learning_config.batch_size
@@ -550,6 +569,25 @@ class TD3(RLAlgorithm):
                 critic = strategy.critics
                 critic_target = strategy.target_critics
 
+                diagnostics = None
+                if measure:
+                    episode = getattr(self.learning_role, "episodes_done", None)
+                    diagnostics = {
+                        "schema_version": 2,
+                        "simulation_id": diagnostics_session.simulation_id,
+                        "run_id": diagnostics_session.run_id,
+                        "update": diagnostics_session.global_update,
+                        "local_update": self.n_updates,
+                        "step_in_call": step,
+                        "agent": str(strategy.unit_id),
+                        "completed_episodes": int(episode) if episode is not None else None,
+                        "episode": int(episode) + 1 if episode is not None else None,
+                        "learning_rate": float(learning_rate),
+                        "clip_threshold": float(self.grad_clip_norm),
+                        "actor_updated": actor_due,
+                    }
+                    diagnostics_by_unit[strategy.unit_id] = diagnostics
+
                 # Efficiently extract unique observations from all other agents
                 other_unique_obs = th.cat(
                     (unique_obs_from_others[:, :i], unique_obs_from_others[:, i + 1 :]),
@@ -595,7 +633,27 @@ class TD3(RLAlgorithm):
                     )
 
                 # Get current Q-values estimates for each critic network
-                current_Q_values = critic(all_states, all_actions)
+                with record_activations(
+                    critic, diagnostics, "critic"
+                ):
+                    current_Q_values = critic(
+                        all_states, all_actions
+                    )
+
+                if measure:
+                    q1, q2 = current_Q_values
+
+                    diagnostics["q1"] = tensor_stats(q1)
+                    diagnostics["q2"] = tensor_stats(q2)
+
+                    diagnostics["target_q"] = tensor_stats(
+                        target_Q_values
+                    )
+
+                    diagnostics["q1_q2_difference"] = (
+                        (q1.detach() - q2.detach())
+                        .abs().mean().item()
+                    )
 
                 # Accumulate critic loss for this agent
                 critic_loss = sum(
@@ -605,6 +663,8 @@ class TD3(RLAlgorithm):
 
                 # Store the critic loss for this unit ID
                 unit_params[step][strategy.unit_id]["critic_loss"] = critic_loss.item()
+                if measure:
+                    diagnostics["critic_loss"] = unit_params[step][strategy.unit_id]["critic_loss"]
                 total_critic_loss += critic_loss
 
             # Single backward pass for all agents' critics
@@ -613,6 +673,9 @@ class TD3(RLAlgorithm):
             # Clip the gradients and step each critic optimizer
             for strategy in strategies:
                 parameters = list(strategy.critics.parameters())
+                if measure:
+                    diagnostics = diagnostics_by_unit[strategy.unit_id]
+                    record_gradients(strategy.critics, diagnostics, "critic.pre_clip")
 
                 # Determine clipping statistics
                 max_grad_norm = max(p.grad.norm() for p in parameters)
@@ -621,7 +684,22 @@ class TD3(RLAlgorithm):
                 total_norm = th.nn.utils.clip_grad_norm_(
                     parameters, max_norm=self.grad_clip_norm
                 )
+                if measure:
+                    diagnostics["critic.pre_clip.total_grad_l2"] = total_norm.detach().item()
+                    diagnostics["critic.clip_threshold_exceeded"] = bool(
+                        diagnostics["critic.pre_clip.total_grad_l2"] > self.grad_clip_norm
+                    )
+                    record_gradients(strategy.critics, diagnostics, "critic.post_clip")
+                    critic_before = snapshot_parameters(strategy.critics)
+
                 strategy.critics.optimizer.step()
+
+                if measure:
+                    diagnostics["critic_update_norm"] = parameter_update_norm(
+                        strategy.critics, critic_before
+                    )
+                    del critic_before
+                    record_ln_parameters(strategy.critics, diagnostics, "critic")
 
                 # Store clipping statistics
                 unit_params[step][strategy.unit_id]["critic_total_grad_norm"] = (
@@ -648,7 +726,9 @@ class TD3(RLAlgorithm):
 
                     # Build local state for actor i
                     state_i = states[:, i, :]
-                    action_i = actor(state_i)
+                    diagnostics = diagnostics_by_unit.get(strategy.unit_id)
+                    with record_activations(actor, diagnostics, "actor"):
+                        action_i = actor(state_i)
 
                     # Construct final state representation for agent i
                     other_unique_obs = th.cat(
@@ -686,6 +766,8 @@ class TD3(RLAlgorithm):
                     unit_params[step][strategy.unit_id]["actor_loss"] = (
                         actor_loss.item()
                     )
+                    if measure:
+                        diagnostics["actor_loss"] = unit_params[step][strategy.unit_id]["actor_loss"]
                     # Accumulate actor losses
                     total_actor_loss += actor_loss
 
@@ -695,6 +777,9 @@ class TD3(RLAlgorithm):
                 # Clip and step each actor optimizer
                 for strategy in strategies:
                     parameters = list(strategy.actor.parameters())
+                    if measure:
+                        diagnostics = diagnostics_by_unit[strategy.unit_id]
+                        record_gradients(strategy.actor, diagnostics, "actor.pre_clip")
 
                     # Determine clipping statistics
                     max_grad_norm = max(p.grad.norm() for p in parameters)
@@ -704,7 +789,22 @@ class TD3(RLAlgorithm):
                         parameters, max_norm=self.grad_clip_norm
                     )
 
+                    if measure:
+                        diagnostics["actor.pre_clip.total_grad_l2"] = total_norm.detach().item()
+                        diagnostics["actor.clip_threshold_exceeded"] = bool(
+                            diagnostics["actor.pre_clip.total_grad_l2"] > self.grad_clip_norm
+                        )
+                        record_gradients(strategy.actor, diagnostics, "actor.post_clip")
+                        actor_before = snapshot_parameters(strategy.actor)
+
                     strategy.actor.optimizer.step()
+
+                    if measure:
+                        diagnostics["actor_update_norm"] = parameter_update_norm(
+                            strategy.actor, actor_before
+                        )
+                        del actor_before
+                        record_ln_parameters(strategy.actor, diagnostics, "actor")
 
                     # Store clipping statistics
                     unit_params[step][strategy.unit_id]["actor_total_grad_norm"] = (
@@ -739,5 +839,10 @@ class TD3(RLAlgorithm):
                 polyak_update(
                     all_actor_params, all_target_actor_params, self.learning_config.tau
                 )
+
+            # One record for each agent and sampled update, including critic-only steps.
+            if measure:
+                for diagnostics in diagnostics_by_unit.values():
+                    save_diagnostics(diagnostics, diagnostics_session)
 
         self.learning_role.write_rl_grad_params_to_output(learning_rate, unit_params)
