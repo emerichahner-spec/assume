@@ -1330,6 +1330,8 @@ def load_custom_units(
     )
 
 
+from assume.reinforcement_learning.algorithms.diagnostics import diagnostics_run as _thesis_diagnostics_run
+@_thesis_diagnostics_run
 def run_learning(
     world: World,
     verbose: bool = False,
