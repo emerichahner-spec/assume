@@ -334,6 +334,25 @@ def postprocess_run(simulation: str, db_path: Path, output: Path) -> None:
         engine.dispose()
 
 
+def run_comparisons() -> None:
+    """Run the existing aggregate comparisons after the complete matrix finishes."""
+    for scenario in ("02a", "02b"):
+        for comparison in ("all", "ln-placement"):
+            command = [
+                sys.executable,
+                str(ROOT / "thesis" / "compare_runs.py"),
+                "--scenario", scenario,
+                "--comparison", comparison,
+                "--diagnostics",
+                "--no-show",
+            ]
+            log_path = LOG_ROOT / f"compare_{scenario}_{comparison}.log"
+            with log_path.open("w", encoding="utf-8") as log:
+                result = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, text=True)
+            if result.returncode:
+                raise RuntimeError(f"compare_runs failed for {scenario}/{comparison}")
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dry-run", action="store_true")
@@ -404,6 +423,8 @@ def main() -> int:
         run_one(row, commits, worktree)
         write_manifest(rows)
         print(f"{row['status'].upper()} {row['simulation_id']}", flush=True)
+    if rows and all(row["status"] == "completed" for row in rows):
+        run_comparisons()
     return 0 if all(r["status"] == "completed" for r in rows if r in selected) else 1
 
 
