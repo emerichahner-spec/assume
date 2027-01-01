@@ -30,7 +30,8 @@ RUN_ROOT = ROOT / "thesis" / "experiment_runs"
 MANIFEST = RUN_ROOT / "experiment_manifest.csv"
 BACKUP_ROOT = RUN_ROOT / "backups"
 LOG_ROOT = RUN_ROOT / "logs"
-DB_ROOT = RUN_ROOT / "databases"
+DATABASE_URI = "postgresql://assume:assume@localhost:5432/assume"
+RAW_ROOT = ROOT / "thesis" / "raw_exports"
 FIGURES_ROOT = ROOT / "thesis" / "figures"
 RESULTS_ROOT = ROOT / "thesis" / "results"
 WORK_ROOT = RUN_ROOT / "worktrees"
@@ -173,14 +174,12 @@ def make_backup_and_clean() -> Path:
         for scenario in SCENARIOS
         for _, code in CASES.values()
     )
-    for root in (RESULTS_ROOT, FIGURES_ROOT, ROOT / "tensorboard", ROOT / "learned_strategies"):
+    for root in (RESULTS_ROOT, FIGURES_ROOT, RAW_ROOT, ROOT / "tensorboard", ROOT / "learned_strategies"):
         if root.exists():
             targets.extend(
                 path for path in root.iterdir()
                 if path.is_dir() and path.name.startswith(prefixes)
             )
-    if not targets:
-        return BACKUP_ROOT / "none"
     backup = BACKUP_ROOT / now().strftime("%Y%m%dT%H%M%SZ")
     backup.mkdir(parents=True, exist_ok=False)
     for target in targets:
@@ -189,7 +188,58 @@ def make_backup_and_clean() -> Path:
         shutil.copytree(target, destination)
     for target in targets:
         shutil.rmtree(target)
+    backup_postgres_results(backup)
     return backup
+
+
+def backup_postgres_results(backup: Path) -> None:
+    """Export existing rows for the 60 target IDs before ASSUME overwrites them."""
+    import pandas as pd
+    from sqlalchemy import create_engine, inspect, text
+
+    ids = [
+        simulation_id(scenario, code, seed)
+        for scenario in SCENARIOS
+        for _, code in CASES.values()
+        for seed in SEEDS
+    ]
+    engine = create_engine(DATABASE_URI, connect_args={"connect_timeout": 5})
+    destination = backup / "postgresql"
+    destination.mkdir(parents=True, exist_ok=True)
+    try:
+        inspector = inspect(engine)
+        for table in inspector.get_table_names():
+            columns = {column["name"] for column in inspector.get_columns(table)}
+            if "simulation" not in columns:
+                continue
+            data = pd.read_sql_query(
+                text(f'SELECT * FROM "{table}" WHERE simulation = ANY(:ids)'),
+                engine,
+                params={"ids": ids},
+            )
+            if not data.empty:
+                data.to_csv(destination / f"{table}.csv", index=False)
+    finally:
+        engine.dispose()
+
+
+def clear_postgres_simulation(simulation: str) -> None:
+    """Remove only one simulation ID from every PostgreSQL table before rerun."""
+    from sqlalchemy import create_engine, inspect, text
+
+    engine = create_engine(DATABASE_URI, connect_args={"connect_timeout": 5})
+    try:
+        inspector = inspect(engine)
+        with engine.begin() as connection:
+            for table in inspector.get_table_names():
+                columns = {column["name"] for column in inspector.get_columns(table)}
+                if "simulation" in columns and table != "spatial_ref_sys":
+                    connection.execute(
+                        text(f'DELETE FROM "{table}" WHERE simulation = :simulation'),
+                        {"simulation": simulation},
+                    )
+    finally:
+        engine.dispose()
 
 
 def create_config(worktree: Path, row: dict[str, str], temp_root: Path) -> Path:
@@ -239,25 +289,23 @@ def copy_tree(source: Path, destination: Path) -> None:
 def run_one(row: dict[str, str], commits: dict[str, str], worktree: Path) -> dict[str, str]:
     sim = row["simulation_id"]
     log_path = LOG_ROOT / f"{sim}.log"
-    db_path = DB_ROOT / f"{sim}.sqlite"
-    csv_path = FIGURES_ROOT / sim / "raw"
+    csv_path = RAW_ROOT / sim
     central_result = RESULTS_ROOT / sim
     central_figure = FIGURES_ROOT / sim
     LOG_ROOT.mkdir(parents=True, exist_ok=True)
-    DB_ROOT.mkdir(parents=True, exist_ok=True)
-    db_path.unlink(missing_ok=True)
     for path in (central_result, central_figure):
         if path.exists():
             shutil.rmtree(path)
     temp_root = Path(tempfile.mkdtemp(prefix=f"assume-{sim}-"))
     started = now()
-    row.update(commit=commits[row["case"]], status="running", start_utc=stamp(started), attempts=str(int(row["attempts"]) + 1), worktree=str(worktree), database_path=str(db_path), log_path=str(log_path))
+    row.update(commit=commits[row["case"]], status="running", start_utc=stamp(started), attempts=str(int(row["attempts"]) + 1), worktree=str(worktree), database_path="postgresql://localhost:5432/assume", log_path=str(log_path))
     try:
+        clear_postgres_simulation(sim)
         input_path = create_config(worktree, row, temp_root)
         env = os.environ.copy()
         env["PYTHONPATH"] = str(worktree)
         env.setdefault("PYTHONHASHSEED", row["seed"])
-        command = [sys.executable, "-c", child_code(), row["scenario"], str(temp_root), f"sqlite:///{db_path.as_posix()}", str(FIGURES_ROOT)]
+        command = [sys.executable, "-c", child_code(), row["scenario"], str(temp_root), DATABASE_URI, str(RAW_ROOT)]
         with log_path.open("w", encoding="utf-8") as log:
             result = subprocess.run(command, cwd=worktree, env=env, stdout=log, stderr=subprocess.STDOUT, text=True)
         if result.returncode:
@@ -277,7 +325,7 @@ def run_one(row: dict[str, str], commits: dict[str, str], worktree: Path) -> dic
         copy_tree(result_dir, central_result)
         row["diagnostics_path"] = str(central_result / "diagnostics")
         row["csv_path"] = str(csv_path)
-        postprocess_run(sim, db_path, central_figure)
+        postprocess_run(sim, central_figure)
         row["status"] = "completed"
         row["training_duration_seconds"] = str(child_info.get("training_duration_seconds", ""))
         row["device"] = str(child_info.get("device", ""))
@@ -299,7 +347,7 @@ def run_one(row: dict[str, str], commits: dict[str, str], worktree: Path) -> dic
     return row
 
 
-def postprocess_run(simulation: str, db_path: Path, output: Path) -> None:
+def postprocess_run(simulation: str, output: Path) -> None:
     """Create the existing per-run thesis CSV/plot exports from the isolated DB."""
     import importlib.util
     import pandas as pd
@@ -317,11 +365,15 @@ def postprocess_run(simulation: str, db_path: Path, output: Path) -> None:
     module.final_policy_verified = False
     module.show_figures = False
     module.save_figures = True
-    engine = create_engine(f"sqlite:///{db_path.as_posix()}")
+    engine = create_engine(DATABASE_URI, connect_args={"connect_timeout": 5})
     try:
         def query(table: str) -> pd.DataFrame:
             try:
-                return pd.read_sql_query(text(f"SELECT * FROM {table}"), engine)
+                return pd.read_sql_query(
+                    text(f"SELECT * FROM {table} WHERE simulation = :simulation"),
+                    engine,
+                    params={"simulation": simulation},
+                )
             except Exception:
                 return pd.DataFrame()
         timing_path = RESULTS_ROOT / simulation / "timing.json"
@@ -358,6 +410,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--all", action="store_true")
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--restart", action="store_true", help="backup outputs and initialize all 60 IDs again")
     p.add_argument("--scenario", choices=SCENARIOS)
     p.add_argument("--cases", nargs="+", choices=tuple(CASES))
     p.add_argument("--seeds", nargs="+", type=int, choices=SEEDS)
@@ -391,7 +444,7 @@ def main() -> int:
             print(f"{row['case']:16} {row['branch']:24} {row['scenario']} seed={row['seed']} {row['simulation_id']}")
         return 0
     rows = read_manifest()
-    if not rows:
+    if not rows or args.restart:
         series = now().strftime("%Y%m%dT%H%M%SZ")
         backup = make_backup_and_clean()
         print(f"backup={backup}")
