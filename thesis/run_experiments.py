@@ -122,7 +122,7 @@ def planned_rows(series: str) -> list[dict[str, str]]:
 def read_manifest() -> list[dict[str, str]]:
     if not MANIFEST.exists():
         return []
-    with MANIFEST.open(newline="", encoding="utf-8") as handle:
+    with MANIFEST.open(newline="", encoding="utf-8-sig") as handle:
         return list(csv.DictReader(handle))
 
 
