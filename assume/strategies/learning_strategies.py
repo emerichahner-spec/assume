@@ -286,17 +286,23 @@ class TorchLearningStrategy(LearningStrategy):
             else:
                 # if we are not in the initial exploration phase we chose the action with the actor neural net
                 # and add noise to the action
-                curr_action = self.actor(next_observation).detach()
-                self.last_clean_action = curr_action.clone()
-                noise = self.action_noise.noise(
-                    device=self.device, dtype=self.float_type
-                )
-                curr_action += noise
+                with th.no_grad():
 
-                # make sure that noise adding does not exceed the actual output of the NN as it pushes results in a direction that actor can't even reach
-                curr_action = th.clamp(
-                    curr_action, self.actor.min_output, self.actor.max_output
-                )
+                    curr_action = self.perturbed_actor(
+                        next_observation
+                    )
+
+                    curr_action = th.clamp(
+                        curr_action,
+                        self.actor.min_output,
+                        self.actor.max_output
+                    )
+
+                    original_action = self.actor(
+                        next_observation
+                    )
+
+                    noise = curr_action - original_action
         else:
             # if we are not in learning mode we just use the actor neural net to get the action without adding noise
             curr_action = self.actor(next_observation).detach()

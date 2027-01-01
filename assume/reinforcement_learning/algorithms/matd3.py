@@ -27,6 +27,11 @@ from assume.reinforcement_learning.learning_utils import (
     transfer_weights,
 )
 from assume.reinforcement_learning.neural_network_architecture import CriticTD3
+from assume.reinforcement_learning.parameter_noise import (
+    create_perturbed_actor,
+    calculate_action_distance,
+    adapt_parameter_noise,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -520,6 +525,44 @@ class TD3(RLAlgorithm):
                 transitions.next_observations,
                 transitions.rewards,
             )
+
+            if self.n_updates % 10 == 0:
+
+                for i, strategy in enumerate(strategies):
+
+                    if strategy.perturbed_actor is None:
+                        continue
+
+                    observations = states[:, i, :]
+
+                    adaptive_actor = create_perturbed_actor(
+                        strategy.actor,
+                        strategy.parameter_noise_stddev
+                    )
+
+                    distance = calculate_action_distance(
+                        strategy.actor,
+                        adaptive_actor,
+                        observations
+                    )
+
+                    desired_distance = (
+                        self.learning_config.noise_sigma
+                        * self.learning_config.noise_scale
+                        * updated_noise_decay
+                    )
+
+                    strategy.parameter_noise_stddev = (
+                        adapt_parameter_noise(
+                            strategy.parameter_noise_stddev,
+                            distance,
+                            desired_distance
+                        )
+                    )
+
+                    strategy.parameter_noise_distance = distance
+
+                    strategy.desired_action_distance = desired_distance
 
             with th.no_grad():
                 # Select action according to policy and add clipped noise

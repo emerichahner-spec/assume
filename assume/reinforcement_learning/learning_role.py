@@ -18,6 +18,9 @@ from assume.common.utils import (
     timestamp2datetime,
 )
 from assume.reinforcement_learning.algorithms.base_algorithm import RLAlgorithm
+from assume.reinforcement_learning.parameter_noise import (
+    create_perturbed_actor,
+)
 from assume.reinforcement_learning.algorithms.matd3 import TD3
 from assume.reinforcement_learning.buffer import ReplayBuffer
 from assume.reinforcement_learning.learning_utils import (
@@ -418,6 +421,27 @@ class Learning(Role):
         elif self.learning_config.continue_learning:
             self.turn_off_initial_exploration(loaded_only=True)
 
+        for unit_id, strategy in self.rl_strats.items():
+
+            strategy.parameter_noise_stddev = (
+                inter_episodic_data.get(
+                    "parameter_noise_stddev", {}
+                ).get(unit_id, 0.01)
+            )
+
+            strategy.perturbed_actor = None
+
+            if (
+                strategy.learning_mode
+                and not strategy.evaluation_mode
+                and not strategy.collect_initial_experience_mode
+            ):
+
+                strategy.perturbed_actor = create_perturbed_actor(
+                    strategy.actor,
+                    strategy.parameter_noise_stddev
+                )
+
     def get_inter_episodic_data(self):
         """
         Dump the inter-episodic data to a dict for storing across simulation runs.
@@ -434,6 +458,11 @@ class Learning(Role):
             "avg_all_eval": self.avg_rewards,
             "buffer": self.buffer,
             "actors_and_critics": self.rl_algorithm.extract_policy(),
+            "parameter_noise_stddev": {
+                unit_id: strategy.parameter_noise_stddev
+                for unit_id, strategy in self.rl_strats.items()
+                if hasattr(strategy, "parameter_noise_stddev")
+            },
         }
 
     def turn_off_initial_exploration(self, loaded_only=False) -> None:
