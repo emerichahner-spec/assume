@@ -1,0 +1,37 @@
+# Reproducible thesis experiments
+
+`run_experiments.py` runs the six ASSUME implementations over `example_02a`
+and `example_02b`, with seeds 1 through 5. It uses one detached Git worktree
+and one Python process per run. Each run uses its own SQLite database, CSV
+export directory, diagnostics session, log, and manifest row.
+
+## Commands
+
+Run the read-only plan first:
+
+```powershell
+python thesis/run_experiments.py --dry-run
+```
+
+Start or resume the complete matrix:
+
+```powershell
+python thesis/run_experiments.py --all --resume
+```
+
+The runner is sequential. It continues after a failed run and records the
+error in `thesis/experiment_runs/experiment_manifest.csv`. Resume skips runs
+whose status is `completed`.
+
+Inspect status, run one subset, or retry failures:
+
+```powershell
+python thesis/run_experiments.py --status
+python thesis/run_experiments.py --scenario 02a --cases C3 C4 --seeds 1 2 3 4 5 --resume
+python thesis/run_experiments.py --retry-failed --resume
+```
+
+The generated raw tables and derived per-run exports are placed in
+`thesis/figures/<simulation_id>`. Diagnostics are in
+`thesis/results/<simulation_id>/diagnostics`. A dated backup of targeted old
+generated outputs is created before a new manifest is initialized.
