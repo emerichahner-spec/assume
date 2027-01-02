@@ -7,6 +7,7 @@ It never changes the caller's checkout.  Use ``--dry-run`` before ``--all``.
 from __future__ import annotations
 
 import argparse
+import atexit
 import csv
 import hashlib
 import json
@@ -35,6 +36,7 @@ RAW_ROOT = ROOT / "thesis" / "raw_exports"
 FIGURES_ROOT = ROOT / "thesis" / "figures"
 RESULTS_ROOT = ROOT / "thesis" / "results"
 WORK_ROOT = RUN_ROOT / "worktrees"
+LOCK_PATH = RUN_ROOT / "runner.lock"
 
 CASES = {
     "C1": ("baseline-logging", "c1"),
@@ -134,6 +136,58 @@ def write_manifest(rows: list[dict[str, str]]) -> None:
         writer.writeheader()
         writer.writerows(rows)
     temporary.replace(MANIFEST)
+
+
+class RunnerLock:
+    """Prevent two mutating experiment runners from using one manifest/database."""
+
+    def __init__(self, path: Path = LOCK_PATH):
+        self.path = path
+        self.handle = None
+
+    def acquire(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = self.path.open("a+", encoding="utf-8")
+        self.handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            try:
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                self.handle.close()
+                self.handle = None
+                raise RuntimeError(
+                    f"another experiment runner already holds {self.path}"
+                ) from exc
+        else:
+            import fcntl
+            try:
+                fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                self.handle.close()
+                self.handle = None
+                raise RuntimeError(
+                    f"another experiment runner already holds {self.path}"
+                ) from exc
+        self.handle.seek(0)
+        self.handle.truncate()
+        self.handle.write(json.dumps({"pid": os.getpid(), "started_utc": stamp(now())}))
+        self.handle.flush()
+
+    def release(self) -> None:
+        if self.handle is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.handle.seek(0)
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            self.handle.close()
+            self.handle = None
 
 
 def validate_branches() -> dict[str, str]:
@@ -443,6 +497,9 @@ def main() -> int:
         for row in rows:
             print(f"{row['case']:16} {row['branch']:24} {row['scenario']} seed={row['seed']} {row['simulation_id']}")
         return 0
+    runner_lock = RunnerLock()
+    runner_lock.acquire()
+    atexit.register(runner_lock.release)
     rows = read_manifest()
     if not rows or args.restart:
         series = now().strftime("%Y%m%dT%H%M%SZ")

@@ -23,6 +23,14 @@ The runner is sequential. It continues after a failed run and records the
 error in `thesis/experiment_runs/experiment_manifest.csv`. Resume skips runs
 whose status is `completed`.
 
+Mutating commands acquire `thesis/experiment_runs/runner.lock`. A second
+runner exits immediately while the lock is held, so manually starting
+`--all --resume` cannot create concurrent database writers.
+
+The recorded duration is wall-clock time. A Windows sleep or hibernation can
+therefore inflate it. Training data and episode counts remain valid, while
+wall-clock efficiency comparisons should exclude interrupted runs.
+
 Inspect status, run one subset, or retry failures:
 
 ```powershell
